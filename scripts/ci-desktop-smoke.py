@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import time
 
 import pyatspi
@@ -47,12 +48,14 @@ def stored_theme():
 os.environ["XDG_CONFIG_HOME"] = str(Path(os.environ["RUNNER_TEMP"]) / "electron-profile")
 subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "toolkit-accessibility", "true"], check=True)
 for first_launch in (True, False):
-    app = subprocess.Popen(["pnpm", "run", "dev"], start_new_session=True)
+    command = sys.argv[1:] or ["pnpm", "run", "dev"]
+    app = subprocess.Popen(command, start_new_session=True)
     try:
         control("Settings").queryAction().doAction(0)
         control("Appearance").queryAction().doAction(0)
         dark = control("Dark")
         if first_launch:
+            assert not dark.getState().contains(pyatspi.STATE_CHECKED)
             dark.queryAction().doAction(0)
             wait_for(stored_theme)
         else:
