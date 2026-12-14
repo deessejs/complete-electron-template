@@ -1,12 +1,12 @@
 {
   "name": "desktop",
   "private": true,
-  "main": "out/main/index.mjs",
+  "main": "out/main/index.cjs",
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build && node -e \"require('fs').cpSync('../web/dist', 'out/renderer', {recursive: true})\"",
     "preview": "electron-vite preview",
-    "release": "electron-vite build && node -e \"require('fs').cpSync('../web/dist', 'out/renderer', {recursive: true})\" && electron-builder --win --config electron-builder.json",
+    "release": "pnpm run build && electron-builder --win nsis --x64 --publish never",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "rebuild:native": "pnpm rebuild better-sqlite3",
@@ -34,5 +34,6 @@
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.59.3",
     "vite-tsconfig-paths": "^6.1.1"
-  }
+  },
+  "version": "0.1.0"
 }
