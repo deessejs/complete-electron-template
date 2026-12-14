@@ -16,7 +16,7 @@ importers:
         specifier: ^4.0.4
         version: 4.0.4
       electron:
-        specifier: ^35.0.0
+        specifier: 35.7.5
         version: 35.7.5
       tsx:
         specifier: ^4.22.4
