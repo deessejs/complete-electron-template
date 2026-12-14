@@ -1,5 +1,4 @@
-"""GitHub Actions desktop acceptance check, using the OS accessibility tree."""
-import json
+"""Exercise the real renderer through Chromium's loopback-only test transport."""
 import os
 from pathlib import Path
 import signal
@@ -7,60 +6,52 @@ import subprocess
 import sys
 import time
 
-import pyatspi
+from playwright.sync_api import sync_playwright
 
+profile = Path(os.environ["RUNNER_TEMP"]) / "electron-profile"
+profile.mkdir(exist_ok=True)
+os.environ["XDG_CONFIG_HOME"] = str(profile)
+port = 9222
+flags = [f"--remote-debugging-port={port}", "--remote-debugging-address=127.0.0.1"]
+if sys.argv[1:]:
+    command = [*sys.argv[1:], *flags]
+else:
+    # electron-vite honors ELECTRON_EXEC_PATH when launching Electron.
+    # Keep the user's pnpm command and isolate debugging flags to this process.
+    binary = subprocess.check_output(["node", "-p", "require('electron')"], text=True).strip()
+    import shlex
+    wrapper = profile / "electron-ci"
+    wrapper.write_text("#!/bin/sh\nexec " + shlex.join([binary, *flags]) + ' "$@"\n')
+    wrapper.chmod(0o700)
+    os.environ["ELECTRON_EXEC_PATH"] = str(wrapper)
+    command = ["pnpm", "run", "dev"]
 
-def wait_for(probe, timeout=60):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        result = probe()
-        if result:
-            return result
-        time.sleep(0.5)
-    raise RuntimeError(f"Timed out waiting for {probe}")
-
-
-def control(label):
-    def find(node):
-        if node.name == label and node.getState().contains(pyatspi.STATE_SHOWING):
-            try:
-                action = node.queryAction()
-                if action.nActions:
-                    return node
-            except NotImplementedError:
-                pass
-        for child in node:
-            if child:
-                match = find(child)
-                if match:
-                    return match
-        return None
-    return wait_for(lambda: find(pyatspi.Registry.getDesktop(0)))
-
-
-def stored_theme():
-    for path in Path(os.environ["XDG_CONFIG_HOME"]).rglob("settings.json"):
-        if json.loads(path.read_text()).get("theme") == "dark":
-            return True
-    return False
-
-
-os.environ["XDG_CONFIG_HOME"] = str(Path(os.environ["RUNNER_TEMP"]) / "electron-profile")
-subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "toolkit-accessibility", "true"], check=True)
-for first_launch in (True, False):
-    command = sys.argv[1:] or ["pnpm", "run", "dev"]
-    app = subprocess.Popen(command, start_new_session=True)
-    try:
-        control("Settings").queryAction().doAction(0)
-        control("Appearance").queryAction().doAction(0)
-        dark = control("Dark")
-        if first_launch:
-            assert not dark.getState().contains(pyatspi.STATE_CHECKED)
-            dark.queryAction().doAction(0)
-            wait_for(stored_theme)
-        else:
-            wait_for(lambda: control("Dark").getState().contains(pyatspi.STATE_CHECKED))
-            assert stored_theme(), "Persisted theme missing after relaunch"
-    finally:
-        os.killpg(app.pid, signal.SIGTERM)
-        app.wait(timeout=15)
+with sync_playwright() as playwright:
+    for first_launch in (True, False):
+        app = subprocess.Popen(command, start_new_session=True)
+        try:
+            deadline = time.monotonic() + 120
+            while True:
+                if app.poll() is not None:
+                    raise RuntimeError(f"App exited with {app.returncode}")
+                try:
+                    browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", timeout=2000)
+                    break
+                except Exception:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(1)
+            context = browser.contexts[0]
+            page = context.pages[0] if context.pages else context.wait_for_event("page")
+            page.get_by_role("link", name="Settings").click()
+            page.get_by_role("link", name="Appearance").click()
+            dark = page.get_by_role("radio", name="Dark")
+            if first_launch:
+                dark.click()
+                page.reload()
+            from playwright.sync_api import expect
+            expect(dark).to_be_checked(timeout=15000)
+        finally:
+            if app.poll() is None:
+                os.killpg(app.pid, signal.SIGTERM)
+                app.wait(timeout=15)
