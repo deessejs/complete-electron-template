@@ -25,7 +25,7 @@ def control(label):
             try:
                 action = node.queryAction()
                 if action.nActions:
-                    return action
+                    return node
             except NotImplementedError:
                 pass
         for child in node:
@@ -49,13 +49,14 @@ subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "toolkit-acce
 for first_launch in (True, False):
     app = subprocess.Popen(["pnpm", "run", "dev"], start_new_session=True)
     try:
-        control("Settings").doAction(0)
-        control("Appearance").doAction(0)
+        control("Settings").queryAction().doAction(0)
+        control("Appearance").queryAction().doAction(0)
         dark = control("Dark")
         if first_launch:
-            dark.doAction(0)
+            dark.queryAction().doAction(0)
             wait_for(stored_theme)
         else:
+            wait_for(lambda: control("Dark").getState().contains(pyatspi.STATE_CHECKED))
             assert stored_theme(), "Persisted theme missing after relaunch"
     finally:
         os.killpg(app.pid, signal.SIGTERM)
