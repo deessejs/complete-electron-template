@@ -1,4 +1,5 @@
-import { app, BrowserWindow, Menu, shell, ipcMain, session } from 'electron'
+import { app, BrowserWindow, Menu, shell, ipcMain, session, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
+import { pathToFileURL } from 'node:url'
 import { join } from 'path'
 import { RPCHandler } from '@orpc/server/message-port'
 import { onError } from '@orpc/server'
@@ -20,6 +21,25 @@ const handler = new RPCHandler(router, {
   ]
 })
 
+const devOrigin = 'http://127.0.0.1:5173'
+const rendererPath = join(__dirname, '../renderer/index.html')
+const windows = new Set<BrowserWindow>()
+
+function trustedDocument(url: string): boolean {
+  const location = new URL(url)
+  if (!app.isPackaged) return location.origin === devOrigin
+  location.hash = ''
+  return location.href === pathToFileURL(rendererPath).href
+}
+
+function senderWindow(event: IpcMainEvent | IpcMainInvokeEvent) {
+  const window = BrowserWindow.fromWebContents(event.sender)
+  const frame = event.senderFrame
+  if (!window || !windows.has(window) || !frame || frame !== event.sender.mainFrame ||
+      !trustedDocument(frame.url)) throw new Error('Unexpected IPC sender')
+  return window
+}
+
 function createWindow(): BrowserWindow {
   const mainWindow = new BrowserWindow({
     width: 1200,
@@ -29,19 +49,24 @@ function createWindow(): BrowserWindow {
     frame: false,              // removes native chrome
     titleBarStyle: 'hidden',   // macOS: hides traffic lights
     webPreferences: {
-      preload: join(__dirname, '../preload/index.mjs'),
-      sandbox: false,
+      preload: join(__dirname, '../preload/index.cjs'),
+      sandbox: true,
       contextIsolation: true,
       nodeIntegration: false
     }
   })
 
+  windows.add(mainWindow)
+  mainWindow.once('closed', () => windows.delete(mainWindow))
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!trustedDocument(url)) event.preventDefault()
+  })
   mainWindow.on('ready-to-show', () => {
     mainWindow.show()
   })
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
-    shell.openExternal(details.url)
+    if (new URL(details.url).protocol === 'https:') void shell.openExternal(details.url)
     return { action: 'deny' }
   })
 
@@ -50,14 +75,14 @@ function createWindow(): BrowserWindow {
     console.log(`[renderer ${level.toUpperCase()}] ${message} (${sourceId}:${lineNumber})`)
   })
 
+  if (app.isPackaged) void mainWindow.loadFile(rendererPath)
+  else void mainWindow.loadURL(devOrigin)
   return mainWindow
 }
 
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null)
 
-  // Install Content-Security-Policy via webRequest. This is the compensating
-  // control for `sandbox: false` (see ADR docs/internal/security.md).
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     const csp = app.isPackaged
       ? // Prod: no inline scripts (bundled), inline styles allowed (Tailwind/shadcn inject <style> tags).
@@ -90,33 +115,32 @@ app.whenReady().then(async () => {
   })
 
   ipcMain.on('start-orpc-server', async (event) => {
+    try {
+      senderWindow(event)
+    } catch {
+      for (const port of event.ports) port.close()
+      return
+    }
+    if (event.ports.length !== 1) {
+      for (const port of event.ports) port.close()
+      return
+    }
     const [serverPort] = event.ports
     handler.upgrade(serverPort)
     serverPort.start()
   })
 
-  const mainWindow = createWindow()
-
-  // Remove the default menu bar completely (defense-in-depth alongside Menu.setApplicationMenu(null))
-  mainWindow.removeMenu()
-  mainWindow.setMenu(null)
-
-  // Window control IPC handlers (must come AFTER mainWindow is created)
-  ipcMain.handle('window:minimize', () => mainWindow.minimize())
-  ipcMain.handle('window:maximize-toggle', () => {
-    if (mainWindow.isMaximized()) {
-      mainWindow.unmaximize()
-    } else {
-      mainWindow.maximize()
-    }
+  ipcMain.handle('window:minimize', event => senderWindow(event).minimize())
+  ipcMain.handle('window:maximize-toggle', event => {
+    const window = senderWindow(event)
+    if (window.isMaximized()) window.unmaximize()
+    else window.maximize()
   })
-  ipcMain.handle('window:quit', () => app.quit())
-
-  if (!app.isPackaged) {
-    await mainWindow.loadURL('http://127.0.0.1:5173')
-  } else {
-    await mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
-  }
+  ipcMain.handle('window:quit', event => {
+    senderWindow(event)
+    app.quit()
+  })
+  createWindow()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
