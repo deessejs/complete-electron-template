@@ -104,7 +104,8 @@ def assert_dev_server_collision_fails_closed(profile):
         try:
             output, _ = dev.communicate(timeout=120)
         except subprocess.TimeoutExpired:
-            stop_owned_group(dev, [DEV_PORT])
+            # The fixture still owns 5173 here, so the dev group is stopped without a port check.
+            stop_owned_group(dev, [])
             raise RuntimeError("Dev startup hung instead of failing clearly on the occupied port 5173")
 
         lowered = output.lower()
@@ -120,7 +121,8 @@ def assert_dev_server_collision_fails_closed(profile):
             )
     finally:
         if dev is not None:
-            stop_owned_group(dev, [DEV_PORT])
+            # The fixture still owns 5173 here, so the dev group is stopped without a port check.
+            stop_owned_group(dev, [])
         stop_owned_group(fixture, [DEV_PORT])
     assert_ports_free([DEV_PORT], "after the collision fixture was stopped")
 
