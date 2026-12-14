@@ -2,11 +2,56 @@
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import time
 
 from playwright.sync_api import sync_playwright
+
+
+def assert_dev_server_collision_fails_closed():
+    # Occupy the template's default port with a harmless HTTP fixture. The app
+    # must report Vite's port collision instead of opening the fixture as UI.
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 5173))
+    fixture = subprocess.Popen(
+        [sys.executable, "-m", "http.server", "5173", "--bind", "127.0.0.1"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                with socket.create_connection(("127.0.0.1", 5173), timeout=0.2):
+                    break
+            except OSError:
+                if fixture.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError("Could not start the harmless port collision fixture")
+                time.sleep(0.1)
+
+        result = subprocess.run(
+            ["pnpm", "run", "dev"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=120,
+        )
+        output = result.stdout.lower()
+        if result.returncode == 0 or "5173" not in output or not any(
+            phrase in output for phrase in ("already in use", "strictport", "port is")
+        ):
+            raise RuntimeError(
+                "Expected dev startup to fail clearly when port 5173 is occupied; "
+                f"exit={result.returncode}\n{result.stdout}"
+            )
+    finally:
+        fixture.terminate()
+        fixture.wait(timeout=10)
+
+
+assert_dev_server_collision_fails_closed()
 
 profile = Path(os.environ["RUNNER_TEMP"]) / "electron-profile"
 profile.mkdir(exist_ok=True)

@@ -22,7 +22,22 @@ const handler = new RPCHandler(router, {
   ]
 })
 
-const devOrigin = 'http://127.0.0.1:5173'
+function getDevOrigin(): string {
+  const rendererUrl = process.env.ELECTRON_RENDERER_URL
+  if (!rendererUrl) {
+    throw new Error('Electron development server did not provide ELECTRON_RENDERER_URL')
+  }
+
+  const url = new URL(rendererUrl)
+  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
+      url.port !== '5173' || url.username || url.password) {
+    throw new Error(`Refusing untrusted Electron renderer URL: ${rendererUrl}`)
+  }
+  return url.origin
+}
+
+const devOrigin = app.isPackaged ? undefined : getDevOrigin()
+const devWebSocketOrigin = devOrigin?.replace(/^http:/, 'ws:')
 const rendererPath = join(mainDirectory, '../renderer/index.html')
 const windows = new Set<BrowserWindow>()
 
@@ -77,7 +92,7 @@ function createWindow(): BrowserWindow {
   })
 
   if (app.isPackaged) void mainWindow.loadFile(rendererPath)
-  else void mainWindow.loadURL(devOrigin)
+  else void mainWindow.loadURL(devOrigin!)
   return mainWindow
 }
 
@@ -98,11 +113,11 @@ app.whenReady().then(async () => {
         "form-action 'none'; " +
         "frame-ancestors 'none';"
       : // Dev: Vite HMR needs inline scripts + WebSocket to the dev server.
-        "default-src 'self' http://127.0.0.1:5173; " +
-        "script-src 'self' http://127.0.0.1:5173 'unsafe-inline'; " +
-        "style-src 'self' http://127.0.0.1:5173 'unsafe-inline'; " +
+        `default-src 'self' ${devOrigin}; ` +
+        `script-src 'self' ${devOrigin} 'unsafe-inline'; ` +
+        `style-src 'self' ${devOrigin} 'unsafe-inline'; ` +
         "img-src 'self' data:; " +
-        "connect-src 'self' ws://127.0.0.1:5173 http://127.0.0.1:5173; " +
+        `connect-src 'self' ${devWebSocketOrigin} ${devOrigin}; ` +
         "font-src 'self' data:; " +
         "object-src 'none'; " +
         "base-uri 'none';"
