@@ -3,7 +3,7 @@
   "formatVersion": 1,
   "name": "complete-electron-template",
   "title": "Electron Starter",
-  "description": "A production-ready Electron application template with React 19, TanStack Start, Drizzle ORM, and oRPC.",
+  "description": "An Electron application template with React 19, TanStack Router, Drizzle ORM, and oRPC.",
   "version": "1.0.0",
   "type": "template:desktop",
   "author": "DeesseJS <hello@deessejs.com>",
@@ -12,7 +12,7 @@
   "labels": [
     "electron",
     "react",
-    "tanstack-start",
+    "tanstack-router",
     "orpc"
   ],
   "source": {

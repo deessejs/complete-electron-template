@@ -1,0 +1,53 @@
+name: Generated Electron project
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  first-launch:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.16
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+      - run: npm install --global @deessejs/cli@3.6.1
+      - name: Generate into an empty directory
+        working-directory: ${{ runner.temp }}
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mkdir electron-user && cd electron-user
+          if [ -n "$CANDIDATE" ]; then
+            deessejs template init complete-electron-template --ref "$CANDIDATE"
+          else
+            deessejs template init complete-electron-template
+          fi
+          cd complete-electron-template
+          test -f deesse.json
+          test -d node_modules
+      - name: Install the renderer automation driver
+        run: python3 -m pip install playwright==1.56.0
+      - name: Launch and persist a setting across processes
+        working-directory: ${{ runner.temp }}/electron-user/complete-electron-template
+        env:
+          ACCESSIBILITY_ENABLED: "1"
+          QT_ACCESSIBILITY: "1"
+        run: xvfb-run -a dbus-run-session -- python3 scripts/ci-desktop-smoke.py
+      - name: Smoke-test packaged Electron on Linux
+        working-directory: ${{ runner.temp }}/electron-user/complete-electron-template
+        env:
+          ACCESSIBILITY_ENABLED: "1"
+        run: |
+          pnpm --filter desktop build
+          pnpm --filter desktop exec electron-builder --linux dir --publish never
+          export RUNNER_TEMP="$(mktemp -d)"
+          executable=$(find apps/desktop/release/linux-unpacked -maxdepth 1 -type f -executable ! -name '*.so*' ! -name 'chrome*' -print -quit)
+          test -n "$executable"
+          xvfb-run -a dbus-run-session -- python3 scripts/ci-desktop-smoke.py "$executable"

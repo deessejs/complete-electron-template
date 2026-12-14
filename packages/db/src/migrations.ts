@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 
@@ -13,5 +14,6 @@ const here = dirname(fileURLToPath(import.meta.url))
  * `scripts/copy-drizzle.mjs` build step).
  */
 export function resolveMigrationsDir(): string {
-  return resolve(here, '../drizzle')
+  const bundled = resolve(here, 'drizzle')
+  return existsSync(bundled) ? bundled : resolve(here, '../drizzle')
 }
