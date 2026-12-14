@@ -28,9 +28,11 @@ function getDevOrigin(): string {
     throw new Error('Electron development server did not provide ELECTRON_RENDERER_URL')
   }
 
+  // The dev server binds 127.0.0.1 on whichever port Vite actually got, so only the
+  // loopback origin shape is checked here; the port is whatever the server reports.
   const url = new URL(rendererUrl)
-  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
-      url.port !== '5173' || url.username || url.password) {
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.port === '' ||
+      url.username || url.password || url.pathname !== '/') {
     throw new Error(`Refusing untrusted Electron renderer URL: ${rendererUrl}`)
   }
   return url.origin
