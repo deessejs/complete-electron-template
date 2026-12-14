@@ -3,14 +3,13 @@
   "private": true,
   "main": "out/main/index.mjs",
   "scripts": {
-    "dev": "electron-vite dev",
+    "dev": "pnpm run rebuild:native && electron-vite dev",
     "build": "electron-vite build && node -e \"require('fs').cpSync('../web/dist', 'out/renderer', {recursive: true})\"",
     "preview": "electron-vite preview",
     "release": "pnpm run build && electron-builder --win nsis --x64 --publish never",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "rebuild:native": "pnpm rebuild better-sqlite3",
-    "postinstall": "pnpm rebuild better-sqlite3 || echo 'better-sqlite3 rebuild skipped (likely first install, will rebuild on next install)'"
+    "rebuild:native": "pnpm -w exec electron-rebuild --module-dir packages/db --only better-sqlite3 --version 35.7.5"
   },
   "dependencies": {
     "@electron-template/api": "workspace:*",
