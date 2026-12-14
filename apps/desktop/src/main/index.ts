@@ -1,6 +1,6 @@
 import { app, BrowserWindow, Menu, shell, ipcMain, session, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
-import { pathToFileURL } from 'node:url'
-import { join } from 'path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { dirname, join } from 'path'
 import { RPCHandler } from '@orpc/server/message-port'
 import { onError } from '@orpc/server'
 import { createRouter } from '@electron-template/api'
@@ -8,6 +8,7 @@ import { initDatabase, closeSqlite, runMigrations } from '@electron-template/db'
 import { store as settingsStore } from './settings.js'
 import { closeProject } from './projects.js'
 
+const mainDirectory = dirname(fileURLToPath(import.meta.url))
 const dataPath = join(app.getPath('userData'), 'data')
 const handle = initDatabase({ dataPath, backup: true })
 runMigrations(handle.db)
@@ -22,7 +23,7 @@ const handler = new RPCHandler(router, {
 })
 
 const devOrigin = 'http://127.0.0.1:5173'
-const rendererPath = join(__dirname, '../renderer/index.html')
+const rendererPath = join(mainDirectory, '../renderer/index.html')
 const windows = new Set<BrowserWindow>()
 
 function trustedDocument(url: string): boolean {
@@ -49,7 +50,7 @@ function createWindow(): BrowserWindow {
     frame: false,              // removes native chrome
     titleBarStyle: 'hidden',   // macOS: hides traffic lights
     webPreferences: {
-      preload: join(__dirname, '../preload/index.cjs'),
+      preload: join(mainDirectory, '../preload/index.cjs'),
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false
