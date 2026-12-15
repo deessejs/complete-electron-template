@@ -32,6 +32,20 @@ jobs:
           cd complete-electron-template
           test -f deesse.json
           test -d node_modules
+      - name: Generate a second, independent workspace
+        working-directory: ${{ runner.temp }}
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mkdir electron-peer && cd electron-peer
+          if [ -n "$CANDIDATE" ]; then
+            deessejs template init complete-electron-template --ref "$CANDIDATE"
+          else
+            deessejs template init complete-electron-template
+          fi
+          cd complete-electron-template
+          test -f deesse.json
+          test -d node_modules
       - name: Install the renderer automation driver
         run: python3 -m pip install playwright==1.56.0
       - name: Launch and persist a setting across processes
@@ -39,6 +53,7 @@ jobs:
         env:
           ACCESSIBILITY_ENABLED: "1"
           QT_ACCESSIBILITY: "1"
+          PEER_WORKSPACE: ${{ runner.temp }}/electron-peer/complete-electron-template
         run: xvfb-run -a dbus-run-session -- python3 scripts/ci-desktop-smoke.py
       - name: Smoke-test packaged Electron on Linux
         working-directory: ${{ runner.temp }}/electron-user/complete-electron-template

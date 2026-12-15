@@ -64,7 +64,9 @@ export default defineConfig({
       }
     },
     server: {
-      port: 5173,
+      // No fixed port: Vite binds the first free port from its default, retrying
+      // on EADDRINUSE. electron-vite publishes the bound port to the Electron
+      // process through ELECTRON_RENDERER_URL, so the origin is never guessed.
       host: '127.0.0.1'
     }
   }
