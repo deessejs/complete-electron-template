@@ -1,37 +1,38 @@
 name: Publish signed Windows release
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - apps/desktop/package.json
   workflow_dispatch:
     inputs:
-      tag:
-        description: Existing version tag on main, for example v1.2.3
+      source_run_id:
+        description: Previous signed build run ID for a failed staging retry of this exact main commit
         required: true
         type: string
 
 permissions:
   contents: read
 
+concurrency:
+  group: desktop-publish-${{ github.repository }}
+  cancel-in-progress: false
+
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: github.repository != 'deessejs/complete-electron-template' && github.ref == 'refs/heads/main'
     runs-on: windows-latest
     environment: windows-release
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag }}
-          persist-credentials: false
+          ref: ${{ github.sha }}
           fetch-depth: 0
-      - name: Require a versioned tag already on main
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
-        run: |
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          git fetch origin main
-          git merge-base --is-ancestor "$RELEASE_TAG" origin/main
+          persist-credentials: false
       - uses: pnpm/action-setup@v4
         with:
           version: 9.15.0
@@ -41,6 +42,12 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Require this exact Changesets version commit and own repository
+        shell: bash
+        run: |
+          node scripts/validate-release-commit.mjs
+          version=$(node -p "require('./apps/desktop/package.json').version")
+          echo "RELEASE_TAG=v$version" >> "$GITHUB_ENV"
       - name: Require protected signing credentials
         shell: pwsh
         env:
@@ -54,35 +61,59 @@ jobs:
           [IO.File]::WriteAllBytes($certificatePath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
           "CSC_LINK=$certificatePath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "CSC_KEY_PASSWORD=$env:WINDOWS_CERTIFICATE_PASSWORD" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Build, sign, and publish GitHub Release
+      - name: Build and sign NSIS x64 installer
+        if: inputs.source_run_id == ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PUBLISH_WINDOWS_RELEASE: '1'
-          RELEASE_TAG: ${{ inputs.tag }}
         run: pnpm --filter desktop run release:publish
-      - name: Verify the signed installer and release metadata
-        shell: pwsh
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
-        run: |
-          $config = Get-Content apps/desktop/electron-builder.json | ConvertFrom-Json
-          $expectedPublisher = $config.win.publisherName
-          if ([string]::IsNullOrWhiteSpace($expectedPublisher)) { throw 'win.publisherName must be configured.' }
-          $installer = Get-ChildItem apps/desktop/release -Filter '*.exe' | Select-Object -First 1
-          if (-not $installer) { throw 'NSIS installer was not produced.' }
-          $signature = Get-AuthenticodeSignature $installer.FullName
-          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike "*$expectedPublisher*") {
-            throw "Installer signature is invalid or does not match configured publisher: $($signature.Status)"
-          }
-          $metadata = Get-Content apps/desktop/release/latest.yml -Raw
-          if ($metadata -notmatch "(?m)^version: $([regex]::Escape($env:RELEASE_TAG.Substring(1)))$") { throw 'latest.yml version does not match the release tag.' }
-          $assetName = [IO.Path]::GetFileName($installer.FullName)
-          if ($metadata -notmatch [regex]::Escape($assetName)) { throw 'latest.yml does not reference the signed installer.' }
-      - name: Upload immutable assets to a draft, then publish the release
+      - name: Validate an earlier signed build for a same-commit retry
+        if: inputs.source_run_id != ''
         shell: bash
         env:
-          RELEASE_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
         run: |
-          gh release create "$RELEASE_TAG" --draft --verify-tag --title "$RELEASE_TAG" --notes-from-tag
-          gh release upload "$RELEASE_TAG" apps/desktop/release/*.exe apps/desktop/release/*.blockmap apps/desktop/release/latest.yml
-          gh release edit "$RELEASE_TAG" --draft=false
+          [[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]
+          run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}" --jq '[.path,.head_sha,.head_branch,.event]|@tsv')
+          IFS=$'\t' read -r path sha branch event <<< "$run"
+          [[ "$path" == ".github/workflows/publish-desktop.yml" && "$sha" == "$GITHUB_SHA" && "$branch" == "main" ]]
+          [[ "$event" == "push" || "$event" == "workflow_dispatch" ]]
+      - name: Download signed build artifact for this exact commit
+        if: inputs.source_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-signed-release
+          path: apps/desktop/release
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify signature and installer metadata
+        shell: pwsh
+        run: |
+          $config = Get-Content apps/desktop/electron-builder.json | ConvertFrom-Json
+          $expectedPublishers = @($config.win.publisherName)
+          if ($expectedPublishers.Count -eq 0) { throw 'win.publisherName must be configured.' }
+          $installers = @(Get-ChildItem apps/desktop/release -Filter '*.exe')
+          if ($installers.Count -ne 1) { throw 'Expected exactly one NSIS installer.' }
+          $signature = Get-AuthenticodeSignature $installers[0].FullName
+          $subjectMatches = $false
+          foreach ($publisher in $expectedPublishers) {
+            if ($signature.SignerCertificate.Subject.Contains([string]$publisher)) { $subjectMatches = $true }
+          }
+          if ($signature.Status -ne 'Valid' -or -not $subjectMatches) { throw "Installer signature is invalid or does not match win.publisherName: $($signature.Status)" }
+          node scripts/verify-desktop-release.mjs
+      - name: Retain the signed build for safe staging retries
+        if: inputs.source_run_id == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-signed-release
+          path: |
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.blockmap
+            apps/desktop/release/latest.yml
+          if-no-files-found: error
+          retention-days: 90
+      - name: Stage immutable assets and publish the verified draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/stage-desktop-release.mjs

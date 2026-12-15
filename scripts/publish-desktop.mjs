@@ -17,14 +17,28 @@ const match = repository.match(/github\.com[:/]([^/]+)\/([^/.]+)(?:\.git)?$/)
 const publish = Array.isArray(builder.publish) ? builder.publish : [builder.publish]
 const github = publish.find(item => item?.provider === 'github')
 if (packageJson.version !== tag.slice(1)) throw new Error(`Tag ${tag} must match apps/desktop/package.json version ${packageJson.version}.`)
-if (!match || !github || github.owner !== match[1] || github.repo !== match[2]) {
+if (!match || !github || github.owner?.toLowerCase() !== match[1].toLowerCase() || github.repo?.toLowerCase() !== match[2].toLowerCase()) {
   throw new Error('Configure this app\'s own GitHub repository and matching electron-builder GitHub publish owner/repo first.')
 }
 if (!builder.win?.publisherName) throw new Error('Configure win.publisherName to the expected Authenticode publisher.')
 
-const build = spawnSync('pnpm', ['exec', 'electron-builder', '--win', 'nsis', '--x64', '--publish', 'never'], {
-  cwd: new URL('../apps/desktop', import.meta.url),
-  stdio: 'inherit',
-  shell: process.platform === 'win32'
-})
-if (build.status !== 0) process.exit(build.status ?? 1)
+const githubRepository = process.env.GITHUB_REPOSITORY?.toLowerCase()
+if (githubRepository === 'deessejs/complete-electron-template' || githubRepository !== `${match[1]}/${match[2]}`.toLowerCase()) {
+  throw new Error('Publishing is restricted to this app\'s own GitHub repository; template publishing is disabled.')
+}
+
+const root = new URL('../', import.meta.url)
+const desktop = new URL('../apps/desktop', import.meta.url)
+for (const [args, cwd] of [
+  [['--filter', '@electron-template/sdk', 'build'], root],
+  [['--filter', 'web', 'build'], root],
+  [['--filter', 'desktop', 'build'], root],
+  [['exec', 'electron-builder', '--win', 'nsis', '--x64', '--publish', 'never'], desktop]
+]) {
+  const build = spawnSync('pnpm', args, {
+    cwd,
+    stdio: 'inherit',
+    shell: process.platform === 'win32'
+  })
+  if (build.status !== 0) process.exit(build.status ?? 1)
+}

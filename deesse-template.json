@@ -23,7 +23,7 @@
   ],
   "excludes": [
     "deesse-template.json",
-    ".changeset/**",
+    ".changeset/*.md",
     ".claude/**",
     ".codex/**",
     ".github/ISSUE_TEMPLATE/**",
