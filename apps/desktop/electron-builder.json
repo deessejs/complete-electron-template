@@ -19,5 +19,8 @@
         ]
       }
     ]
+  },
+  "nsis": {
+    "artifactName": "${name}-setup-${version}-${arch}.${ext}"
   }
 }

@@ -14,6 +14,7 @@ if (desktop.repository || builder.publish ||
   throw new Error('Generated starter must keep its repository identity, releases, and installed updates unconfigured.')
 }
 if (!publishWorkflow.includes("deessejs/complete-electron-template") ||
+    !publishWorkflow.includes("vars.WINDOWS_RELEASE_ENABLED == 'true'") ||
     !publishWorkflow.includes('environment: windows-release') ||
     !publishWorkflow.includes('GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}')) {
   throw new Error('Generated publisher must exclude the template and require protected release authorization.')

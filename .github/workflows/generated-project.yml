@@ -38,6 +38,8 @@ jobs:
           test -f scripts/validate-release-commit.mjs
           test -f scripts/verify-desktop-release.mjs
           test -f scripts/stage-desktop-release.mjs
+          test -f scripts/release-config.mjs
+          test -f scripts/verify-desktop-signature.ps1
           test -f scripts/check-generated-defaults.mjs
           test -f scripts/verify-release-flow-contract.mjs
           test -d node_modules
