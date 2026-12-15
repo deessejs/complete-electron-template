@@ -72,6 +72,19 @@ function sendUpdateState() {
   for (const window of windows) window.webContents.send('update:state', updateState)
 }
 
+async function checkForUpdates(): Promise<UpdateState> {
+  if (!updateState.enabled || updateState.status === 'checking' || updateState.status === 'downloading') return updateState
+  updateState = { enabled: true, status: 'checking' }
+  sendUpdateState()
+  try {
+    await autoUpdater.checkForUpdates()
+  } catch {
+    updateState = { enabled: true, status: 'error', message: 'Update check failed. Try again later.' }
+    sendUpdateState()
+  }
+  return updateState
+}
+
 function startUpdater() {
   if (!updatesEnabled || !app.isPackaged || process.platform !== 'win32' || process.arch !== 'x64' ||
       !/^[a-z0-9-]+$/i.test(updateOwner) || !/^[a-z0-9-]+$/i.test(updateRepo)) return
@@ -103,6 +116,8 @@ function startUpdater() {
   })
   updateState = { enabled: true, status: 'idle' }
   sendUpdateState()
+  // Discover releases on launch; downloads and restarts still require user action.
+  void checkForUpdates()
 }
 
 function trustedDocument(url: string): boolean {
@@ -229,16 +244,7 @@ app.whenReady().then(async () => {
   })
   ipcMain.handle('update:check', async event => {
     senderWindow(event)
-    if (!updateState.enabled || updateState.status === 'checking' || updateState.status === 'downloading') return updateState
-    updateState = { enabled: true, status: 'checking' }
-    sendUpdateState()
-    try {
-      await autoUpdater.checkForUpdates()
-    } catch {
-      updateState = { enabled: true, status: 'error', message: 'Update check failed. Try again later.' }
-      sendUpdateState()
-    }
-    return updateState
+    return checkForUpdates()
   })
   ipcMain.handle('update:download', async event => {
     senderWindow(event)
