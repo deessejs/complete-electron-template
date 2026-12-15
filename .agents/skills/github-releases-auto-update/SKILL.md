@@ -1,0 +1,83 @@
+---
+name: github-releases-auto-update
+description: Configure this generated Electron app for signed Windows x64 NSIS releases and opt-in updates from its own public GitHub Releases repository.
+---
+
+# Configure GitHub Releases and Windows auto-update
+
+Use this skill in a generated project after `deessejs template init complete-electron-template`. It changes that project's app configuration, updater code, and GitHub Actions settings so it can ship signed Windows x64 NSIS releases and offer in-app updates from GitHub Releases.
+
+## Scope and current template state
+
+This template includes the `electron-updater` 6.6.2 runtime, a bounded updater IPC API, a small update control, a migration backup, and a manually triggered signed-release workflow. Updates are **disabled by default** in development and packaged builds. The starter `appId`, product name, package version, and repository are placeholders. The starter has no release credentials and no real release has been created.
+
+The GitHub Releases client must anonymously reach the release metadata and installer assets. Use a **public repository** for the app's releases. A private GitHub repository's release assets require authorization; an installed client cannot safely carry the publisher's token, so private-repository updates do not work out of the box. Do not add a generic HTTPS feed, another distribution provider, a token to the app, or an unsigned publishing fallback. If public release assets do not meet the product's access needs, stop and report that constraint for a separate product decision.
+
+Use the existing GitHub Releases provider only. Do not implement another installer family or platform in this task. electron-builder 26.8.1 is the version locked by this template; the updater package is electron-updater 6.6.2. Check the lockfile before relying on version-sensitive options.
+
+## Human prerequisites
+
+Before enabling publishing, identify which items require owner action. Continue with all non-secret setup that can be grounded in the generated project and its existing GitHub remote; do not wait to make useful code or configuration changes:
+
+1. Choose and create the app's own GitHub repository. It must be public for anonymous installed-client reads. The owner must have permission to change repository settings and configure Actions.
+2. Choose a unique reverse-DNS `appId`, stable product name, and stable app data identity. Decide these before the first installation; changing the Electron app name later can move `userData` and make existing SQLite data appear missing.
+3. Obtain a Windows Authenticode code-signing certificate in PFX form from the publisher's chosen provider. The human controls certificate issuance, identity, renewal, and revocation. Do not buy a service or request, generate, inspect, copy, or expose a real certificate or password as part of this task.
+4. In the app repository, create a protected GitHub Actions environment named `windows-release`; require human reviewers and restrict deployment branches to `main`. A repository administrator must enable Actions and grant the repository `GITHUB_TOKEN` permission to create releases. Keep the token's permission scoped to the publishing job.
+5. In that protected environment, the owner adds two Actions secrets with exactly these names: `WINDOWS_CERTIFICATE_BASE64` (base64 encoding of the PFX bytes) and `WINDOWS_CERTIFICATE_PASSWORD` (the PFX password). Never put either value in source, build artifacts, the client, command output, or a request to this agent.
+
+If the certificate, identity, reviewer protection, or release permission is not ready, complete non-secret code configuration, do not start a release workflow, and report the remaining prerequisite. Enable installed-client updates only after the app's own public repository and exact owner/repository are confirmed. The workflow intentionally fails before packaging when signing credentials are absent.
+
+## Configure the generated app
+
+Inspect the app's current main, preload, and title-bar code first. Preserve existing behavior and use the included updater surfaces instead of adding a second updater or a renderer-to-Node bridge.
+
+1. Set `apps/desktop/package.json` `name`, `version`, and `repository.url` to the product values and its own GitHub repository. The `version` must equal the release tag without the leading `v`.
+2. In `apps/desktop/electron-builder.json`, set a unique `appId` and stable `productName`; preserve the existing Windows `nsis` x64 target. Configure the GitHub publisher and expected signing identity, for example:
+
+   ```json
+   {
+     "publish": [{ "provider": "github", "owner": "YOUR_ORG", "repo": "YOUR_APP_REPOSITORY" }],
+     "win": {
+       "target": [{ "target": "nsis", "arch": ["x64"] }],
+       "publisherName": ["YOUR AUTHENTICODE PUBLISHER NAME"]
+     }
+   }
+   ```
+
+   Merge these fields into the existing configuration; do not replace its files, output, or NSIS settings. The owner and repository must match `repository.url` exactly. `publisherName` must match the signing certificate's Authenticode subject and is checked against the signed installer before any release is published.
+3. In `apps/desktop/src/main/index.ts`, only after confirming the product's repository is public and the owner/repository match the builder configuration, change `updatesEnabled` to `true`, and set `updateOwner` and `updateRepo` to that repository. Keep the existing guard that requires a packaged Windows x64 app. Never enable updates in development. Keep `autoDownload` and `autoInstallOnAppQuit` disabled. Do not expose feed URLs, filesystem paths, or updater objects through preload.
+4. Preserve the stable `userData/data/database.sqlite` location across releases. Do not rename the app identity after the first customer install. Keep the online SQLite backup before migrations and make new migrations compatible with the previous version where practical. Do not automatically restore an older backup after an update failure because that can discard newer user data.
+5. Confirm the application checks for releases when a packaged app starts and renders the existing update control: available version, explicit download, progress, recoverable error/offline state, **Later**, and explicit **Restart to update**. A downloaded update must never force an install or restart. Preserve the existing trusted-sender IPC check.
+6. Configure a deliberate, authorized release action only. Keep `.github/workflows/release-desktop.yml` as the read-only preview/artifact workflow. The separate `.github/workflows/publish-desktop.yml` is `workflow_dispatch` only, checks out an existing `vMAJOR.MINOR.PATCH` tag that is already on `main`, uses the protected environment, verifies a valid Authenticode signature and matching `latest.yml`, uploads the installer, blockmap, and metadata to a draft release, and publishes the release last. Never invoke it during setup or ordinary validation.
+
+electron-builder's GitHub provider creates `latest.yml` and installer assets for `electron-updater`. The release contains `latest.yml` channel metadata plus the versioned NSIS installer and its `.blockmap`; `latest.yml` records the release version, asset name, SHA-512 digest, and size. Keep every versioned installer asset immutable; never replace an asset under an existing version or reuse a tag. The ordering is: create and review code on `main`; set package version; commit and push; create the version tag through the owner's normal authorized release process; manually start the protected workflow for that existing tag; review the signed installer and generated metadata; upload all referenced assets to a draft; publish the release only after verification. The client's anonymous reads use the public release assets; `GITHUB_TOKEN` is only for the Actions publisher.
+
+For electron-builder 26.8.1, the workflow maps the protected `WINDOWS_CERTIFICATE_BASE64` PFX bytes to a temporary runner file as `CSC_LINK` and maps `WINDOWS_CERTIFICATE_PASSWORD` to `CSC_KEY_PASSWORD`. These are electron-builder's Windows certificate environment variables. The runner file is never uploaded; the workflow builds with `--publish never`, checks the Authenticode signature and metadata, then uploads to GitHub itself. See the [26.8.1 electron-builder source](https://github.com/electron-userland/electron-builder/tree/v26.8.1/packages/app-builder-lib) and [26.8.1 Windows signing implementation](https://github.com/electron-userland/electron-builder/blob/v26.8.1/packages/app-builder-lib/src/codeSign/windowsCodeSign.ts).
+
+## Pre-release checks and installed upgrade acceptance
+
+Use GitHub Actions on Windows for signing and packaging. Do not create a tag or release as a check. A release must fail if either signing secret is missing, signature status is not `Valid`, signer does not match `win.publisherName`, tag/version differ, or metadata does not reference the signed NSIS installer. Verify the installer signature from PowerShell with `Get-AuthenticodeSignature`; the publish workflow already performs this check before uploading assets.
+
+Before offering an app to users, prove the following on an isolated Windows x64 fixture repository that is separate from the product repository and contains no customer data:
+
+- Install signed v1. Seed a recognizable SQLite row and setting, then close the app cleanly.
+- Build and install signed v2 over v1. Make v2 available through that isolated fixture's GitHub Releases assets and metadata, using only fixture data and an explicitly authorized fixture release. Do not use the product repository or customer-facing release for this exercise.
+- Launch v1, check, choose download, observe progress, choose **Later**, confirm v1 remains usable, then choose **Restart to update** in a second run.
+- Confirm v2 is installed and the seeded SQLite row and setting remain. Verify the pre-migration backup is readable. Also cover offline check, interrupted download, no-update state, and update download failure; each must leave the installed app usable without a forced restart.
+
+If no isolated fixture repository and authorized fixture release are available, do not fabricate successful end-to-end evidence. Report that the actual installed v1→v2 GitHub Release smoke is blocked on isolated fixture/release infrastructure and customer-independent signing assets. CI packaging or a mocked updater event is not equivalent to this proof.
+
+## References
+
+- [electron-builder auto-update](https://www.electron.build/auto-update)
+- [electron-builder GitHub publishing](https://www.electron.build/publish#github)
+- [electron-builder code signing](https://www.electron.build/code-signing)
+- [electron-builder 26.8.1 source](https://github.com/electron-userland/electron-builder/tree/v26.8.1/packages/app-builder-lib)
+- [electron-updater 6.6.2 source](https://github.com/electron-userland/electron-builder/tree/v26.8.1/packages/electron-updater)
+- [electron-updater API](https://www.electron.build/auto-update#programmatic-usage)
+- [GitHub Actions environments and deployment protection](https://docs.github.com/en/actions/deployment/targeting-different-environments/using-environments-for-deployment)
+- [GitHub Actions token permissions](https://docs.github.com/en/actions/security-for-github-actions/security-guides/automatic-token-authentication)
+- [GitHub release assets](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)
+- [Electron app data path](https://www.electronjs.org/docs/latest/api/app#appgetpathname)
+- [Electron IPC security](https://www.electronjs.org/docs/latest/tutorial/ipc)
+- [SQLite online backup](https://www.sqlite.org/backup.html)
