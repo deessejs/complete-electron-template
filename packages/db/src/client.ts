@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import * as schema from './schema/index.js'
 
@@ -8,20 +8,6 @@ export type AppDatabase = ReturnType<typeof drizzle<typeof schema>>
 
 export interface DatabaseConfig {
   dataPath: string
-  /**
-   * If `true`, copy the existing database file (if any) to
-   * `<dataPath>/database.sqlite.backup` before opening it.
-   *
-   * This is a last-resort safety net for the desktop app: if the main
-   * database file gets corrupted between sessions (e.g. process killed
-   * mid-write, OS crash), the renderer can be pointed at the `.backup`
-   * file to recover the user's recent projects. The copy happens before
-   * better-sqlite3 opens the file, so it's a pure filesystem operation
-   * with no concurrency concerns.
-   *
-   * Off by default — opt-in from the desktop main process only.
-   */
-  backup?: boolean
 }
 
 export interface DatabaseHandle {
@@ -33,17 +19,6 @@ export function initDatabase(config: DatabaseConfig): DatabaseHandle {
   mkdirSync(config.dataPath, { recursive: true })
   const dbPath = join(config.dataPath, 'database.sqlite')
 
-  if (config.backup && existsSync(dbPath)) {
-    // Best-effort copy. If the backup fails (disk full, perms), we don't
-    // want to abort startup — the main DB is still good. Swallow errors
-    // and let the caller observe via logs if they care.
-    try {
-      copyFileSync(dbPath, `${dbPath}.backup`)
-    } catch {
-      // Backup is advisory; safe to ignore.
-    }
-  }
-
   const sqlite = new Database(dbPath)
   sqlite.pragma('journal_mode = WAL')
   sqlite.pragma('foreign_keys = ON')
@@ -52,6 +27,24 @@ export function initDatabase(config: DatabaseConfig): DatabaseHandle {
 
   const db = drizzle({ client: sqlite, schema })
   return { sqlite, db }
+}
+
+/** Create a SQLite-consistent snapshot before applying schema migrations. */
+export async function backupDatabase(handle: DatabaseHandle, dataPath: string, version: string): Promise<void> {
+  const backupPath = join(dataPath, `database.sqlite.pre-migration-${version}.backup`)
+  if (!existsSync(join(dataPath, 'database.sqlite'))) return
+  if (existsSync(backupPath)) return
+  const temporaryPath = `${backupPath}.tmp`
+  if (existsSync(temporaryPath)) unlinkSync(temporaryPath)
+  await handle.sqlite.backup(temporaryPath)
+  const snapshot = new Database(temporaryPath, { readonly: true, fileMustExist: true })
+  try {
+    const integrity = snapshot.pragma('integrity_check', { simple: true }) as string
+    if (integrity !== 'ok') throw new Error(`SQLite migration backup failed integrity check: ${integrity}`)
+  } finally {
+    snapshot.close()
+  }
+  renameSync(temporaryPath, backupPath)
 }
 
 export function closeSqlite(handle: DatabaseHandle): void {

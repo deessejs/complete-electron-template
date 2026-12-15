@@ -31,6 +31,8 @@ jobs:
           fi
           cd complete-electron-template
           test -f deesse.json
+          test -f .agents/skills/github-releases-auto-update/SKILL.md
+          test -f .github/workflows/publish-desktop.yml
           test -d node_modules
       - name: Generate a second, independent workspace
         working-directory: ${{ runner.temp }}

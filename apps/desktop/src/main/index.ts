@@ -4,14 +4,20 @@ import { dirname, join } from 'path'
 import { RPCHandler } from '@orpc/server/message-port'
 import { onError } from '@orpc/server'
 import { createRouter } from '@electron-template/api'
-import { initDatabase, closeSqlite, runMigrations } from '@electron-template/db'
+import { backupDatabase, initDatabase, closeSqlite, runMigrations } from '@electron-template/db'
 import { store as settingsStore } from './settings.js'
 import { closeProject } from './projects.js'
+import { autoUpdater } from 'electron-updater'
+
+// Set these only after configuring this generated app's own public GitHub
+// repository and signed release workflow. Development builds stay disabled.
+const updatesEnabled = false
+const updateOwner = ''
+const updateRepo = ''
 
 const mainDirectory = dirname(fileURLToPath(import.meta.url))
 const dataPath = join(app.getPath('userData'), 'data')
-const handle = initDatabase({ dataPath, backup: true })
-runMigrations(handle.db)
+const handle = initDatabase({ dataPath })
 
 const router = createRouter(handle.db, settingsStore)
 const handler = new RPCHandler(router, {
@@ -42,6 +48,62 @@ const devOrigin = app.isPackaged ? undefined : getDevOrigin()
 const devWebSocketOrigin = devOrigin?.replace(/^http:/, 'ws:')
 const rendererPath = join(mainDirectory, '../renderer/index.html')
 const windows = new Set<BrowserWindow>()
+let updateState: UpdateState = { enabled: updatesEnabled, status: 'disabled' }
+let updateDownloadStarted = false
+let quitForUpdate = false
+let dataStoresClosed = false
+
+type UpdateState = {
+  enabled: boolean
+  status: 'disabled' | 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'unavailable' | 'error'
+  version?: string
+  percent?: number
+  message?: string
+}
+
+function closeDataStores() {
+  if (dataStoresClosed) return
+  dataStoresClosed = true
+  closeProject()
+  closeSqlite(handle)
+}
+
+function sendUpdateState() {
+  for (const window of windows) window.webContents.send('update:state', updateState)
+}
+
+function startUpdater() {
+  if (!updatesEnabled || !app.isPackaged || process.platform !== 'win32' || process.arch !== 'x64' ||
+      !/^[a-z0-9-]+$/i.test(updateOwner) || !/^[a-z0-9-]+$/i.test(updateRepo)) return
+
+  autoUpdater.setFeedURL({ provider: 'github', owner: updateOwner, repo: updateRepo })
+  autoUpdater.autoDownload = false
+  autoUpdater.autoInstallOnAppQuit = false
+  updateState = { enabled: true, status: 'idle' }
+  autoUpdater.on('update-available', info => {
+    updateState = { enabled: true, status: 'available', version: info.version }
+    sendUpdateState()
+  })
+  autoUpdater.on('update-not-available', () => {
+    updateState = { enabled: true, status: 'unavailable' }
+    sendUpdateState()
+  })
+  autoUpdater.on('download-progress', progress => {
+    updateState = { enabled: true, status: 'downloading', percent: Math.max(0, Math.min(100, progress.percent)) }
+    sendUpdateState()
+  })
+  autoUpdater.on('update-downloaded', info => {
+    updateState = { enabled: true, status: 'downloaded', version: info.version, percent: 100 }
+    sendUpdateState()
+  })
+  autoUpdater.on('error', () => {
+    updateState = { enabled: true, status: 'error', message: 'Update check or download failed. Try again later.' }
+    updateDownloadStarted = false
+    sendUpdateState()
+  })
+  updateState = { enabled: true, status: 'idle' }
+  sendUpdateState()
+}
 
 function trustedDocument(url: string): boolean {
   const location = new URL(url)
@@ -99,6 +161,9 @@ function createWindow(): BrowserWindow {
 }
 
 app.whenReady().then(async () => {
+  // Use SQLite's online backup API so WAL contents are included before schema changes.
+  await backupDatabase(handle, dataPath, app.getVersion())
+  runMigrations(handle.db)
   Menu.setApplicationMenu(null)
 
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
@@ -158,7 +223,47 @@ app.whenReady().then(async () => {
     senderWindow(event)
     app.quit()
   })
+  ipcMain.handle('update:get-state', event => {
+    senderWindow(event)
+    return updateState
+  })
+  ipcMain.handle('update:check', async event => {
+    senderWindow(event)
+    if (!updateState.enabled || updateState.status === 'checking' || updateState.status === 'downloading') return updateState
+    updateState = { enabled: true, status: 'checking' }
+    sendUpdateState()
+    try {
+      await autoUpdater.checkForUpdates()
+    } catch {
+      updateState = { enabled: true, status: 'error', message: 'Update check failed. Try again later.' }
+      sendUpdateState()
+    }
+    return updateState
+  })
+  ipcMain.handle('update:download', async event => {
+    senderWindow(event)
+    if (updateState.status !== 'available' || updateDownloadStarted) return updateState
+    updateDownloadStarted = true
+    updateState = { ...updateState, status: 'downloading', percent: 0 }
+    sendUpdateState()
+    try {
+      await autoUpdater.downloadUpdate()
+    } catch {
+      updateDownloadStarted = false
+      updateState = { enabled: true, status: 'error', message: 'Update download failed. Try again later.' }
+      sendUpdateState()
+    }
+    return updateState
+  })
+  ipcMain.handle('update:restart', event => {
+    senderWindow(event)
+    if (updateState.status !== 'downloaded' || quitForUpdate) return
+    quitForUpdate = true
+    closeDataStores()
+    autoUpdater.quitAndInstall(false, true)
+  })
   createWindow()
+  startUpdater()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -171,9 +276,13 @@ app.whenReady().then(async () => {
       app.quit()
     }
   })
+}).catch(error => {
+  console.error('[startup] Failed to back up or migrate the application database.', error)
+  closeDataStores()
+  app.quit()
 })
 
 app.on('before-quit', () => {
-  closeProject()
-  closeSqlite(handle)
+  if (quitForUpdate) return
+  closeDataStores()
 })

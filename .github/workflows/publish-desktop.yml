@@ -1,0 +1,88 @@
+name: Publish signed Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag on main, for example v1.2.3
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    environment: windows-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require a versioned tag already on main
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git fetch origin main
+          git merge-base --is-ancestor "$RELEASE_TAG" origin/main
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.16
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Require protected signing credentials
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_BASE64) -or [string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_PASSWORD)) {
+            throw 'Windows signing credentials are required; refusing an unsigned release.'
+          }
+          $certificatePath = Join-Path $env:RUNNER_TEMP 'publisher.pfx'
+          [IO.File]::WriteAllBytes($certificatePath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
+          "CSC_LINK=$certificatePath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CSC_KEY_PASSWORD=$env:WINDOWS_CERTIFICATE_PASSWORD" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Build, sign, and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PUBLISH_WINDOWS_RELEASE: '1'
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: pnpm --filter desktop run release:publish
+      - name: Verify the signed installer and release metadata
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          $config = Get-Content apps/desktop/electron-builder.json | ConvertFrom-Json
+          $expectedPublisher = $config.win.publisherName
+          if ([string]::IsNullOrWhiteSpace($expectedPublisher)) { throw 'win.publisherName must be configured.' }
+          $installer = Get-ChildItem apps/desktop/release -Filter '*.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'NSIS installer was not produced.' }
+          $signature = Get-AuthenticodeSignature $installer.FullName
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike "*$expectedPublisher*") {
+            throw "Installer signature is invalid or does not match configured publisher: $($signature.Status)"
+          }
+          $metadata = Get-Content apps/desktop/release/latest.yml -Raw
+          if ($metadata -notmatch "(?m)^version: $([regex]::Escape($env:RELEASE_TAG.Substring(1)))$") { throw 'latest.yml version does not match the release tag.' }
+          $assetName = [IO.Path]::GetFileName($installer.FullName)
+          if ($metadata -notmatch [regex]::Escape($assetName)) { throw 'latest.yml does not reference the signed installer.' }
+      - name: Upload immutable assets to a draft, then publish the release
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          gh release create "$RELEASE_TAG" --draft --verify-tag --title "$RELEASE_TAG" --notes-from-tag
+          gh release upload "$RELEASE_TAG" apps/desktop/release/*.exe apps/desktop/release/*.blockmap apps/desktop/release/latest.yml
+          gh release edit "$RELEASE_TAG" --draft=false

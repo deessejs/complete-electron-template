@@ -20,7 +20,7 @@ Set the application name and version in `apps/desktop/package.json` and choose a
 
 ## Packaging
 
-The Windows x64 preview workflow builds an NSIS installer and stores it as a GitHub Actions artifact. Confirm the workflow result for the revision you use. macOS and Linux distribution remain experimental. Application publishers own signing credentials and decisions on notarization, release hosting and updates. Automatic publishing and updates are disabled by default.
+The Windows x64 preview workflow builds an NSIS installer and stores it as a GitHub Actions artifact. Confirm the workflow result for the revision you use. macOS and Linux distribution remain experimental. Application publishers own signing credentials. After generation, use [the GitHub Releases auto-update skill](.agents/skills/github-releases-auto-update/SKILL.md) to configure a public app repository, protected Windows signing, and deliberate signed releases. Updates and publishing are disabled in the starter until its own app identity and repository are configured.
 
 ## Workspace commands
 
