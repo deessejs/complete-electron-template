@@ -24,6 +24,7 @@
     "postinstall": "node node_modules/electron/install.js && pnpm --filter \"./packages/*\" -r build"
   },
   "devDependencies": {
+    "@changesets/cli": "^2.29.8",
     "@electron/rebuild": "^4.0.4",
     "electron": "35.7.5",
     "tsx": "^4.22.4"
