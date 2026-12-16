@@ -16,7 +16,8 @@ switch, no listener, no product hook), and drives it only through Windows UI Aut
    agree with the expected per-user folder. That folder must hold exactly one application executable whose
    ProductVersion is the built version. Anything else fails; there is no loose name fallback.
 6. Starts the app with no extra arguments. UI Automation must see a control named "Settings" (no silent fallback).
-7. Discovers the database by diffing the isolated app-data folder across the first launch. Closes in order, writes a
+7. Discovers the database by diffing the Roaming app-data folder (the shell folder Electron uses) across the first
+   launch. Closes in order, writes a
    sentinel row while no app runs, relaunches, waits for "Settings", closes in order, and checks the sentinel row.
 
 The signature is recorded as not checked. Failures print and record only the new uninstall entries (sanitized),
@@ -49,15 +50,10 @@ def package_version():
     return package_metadata()[1]
 
 
-def isolate_profile():
-    # Fresh roaming and local app data for the app. The installer's own shell folder is reported, not assumed.
-    appdata = RUNNER_TEMP / "smoke-appdata"
-    localappdata = RUNNER_TEMP / "smoke-localappdata"
-    appdata.mkdir(parents=True, exist_ok=True)
-    localappdata.mkdir(parents=True, exist_ok=True)
-    os.environ["APPDATA"] = str(appdata)
-    os.environ["LOCALAPPDATA"] = str(localappdata)
-    proof.APP_DATA = appdata
+def use_shell_app_data():
+    # Electron resolves userData from the Roaming shell folder, not from the APPDATA variable, so the database is
+    # found there. The CI runner is disposable; the profile is not redirected and the evidence says so.
+    proof.APP_DATA = Path(proof.known_folder("roaming"))
     proof.DIAG_DIR = RUNNER_TEMP / "installer-smoke-diagnostics"
 
 
@@ -174,7 +170,7 @@ def main():
         raise RuntimeError(f"Expected one preview installer in apps/desktop/release, found {len(installers)}")
     installer = installers[0]
     identity = proof.canonical_identity(package_version())
-    isolate_profile()
+    use_shell_app_data()
     evidence = {
         "status": "failed",
         "started_at": proof.now(),
@@ -182,7 +178,8 @@ def main():
         "installer_sha256": proof.sha256(installer),
         "identity_derived_from": ["apps/desktop/electron-builder.json productName", "apps/desktop/package.json version and name"],
         "identity": identity,
-        "isolated_profile": True,
+        "isolated_profile": False,
+        "app_data_root": "roaming shell folder (disposable runner, not redirected)",
         "credentials_in_app_environment": False,
     }
     state = {}

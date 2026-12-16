@@ -145,7 +145,7 @@ assert.ok(!releaseDesktop.includes('--remote-debugging') && !smoke.includes('--r
 assert.ok(smoke.includes('"Settings"') && smoke.includes('sentinel_survived_relaunch') && smoke.includes('publisher=None') && updateHarness.includes('signature_checked'), 'the smoke must check Settings, the sentinel after relaunch, and must not claim a signature')
 assert.ok(smoke.includes('proof.canonical_identity(') && smoke.includes('proof.identify_installed_copy(') && smoke.includes('before=before') && !smoke.includes('"/D='), 'the smoke must identify the install from a fresh registration matched to the canonical identity, with no requested directory')
 assert.ok(updateHarness.includes('def canonical_identity') && updateHarness.includes('def matching_registrations') && updateHarness.includes('def resolve_installation') && updateHarness.includes('def identify_installed_copy') && updateHarness.includes('KNOWN_FOLDER_IDS'), 'the identity, registration matching, and shell-folder logic must live in the shared harness')
-assert.ok(smoke.includes('isolate_profile') && smoke.includes('smoke-appdata') && smoke.includes('stop_after_failure'), 'the smoke must run in an isolated profile and stop only after diagnostics')
+assert.ok(smoke.includes('use_shell_app_data') && smoke.includes('"roaming"') && smoke.includes('stop_after_failure') && !smoke.includes('os.environ["APPDATA"]'), 'the smoke must read the shell app-data folder the app uses, never redirect APPDATA, and stop only after diagnostics')
 assert.ok(!smoke.includes('except Exception:\n        pass') && !smoke.includes('skip'), 'the smoke must never pass by skipping or swallowing a failure')
 
 // Uninstall-registry contract: enumerated in Python winreg over explicit views, never through PowerShell output parsing.

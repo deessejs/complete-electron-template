@@ -43,7 +43,9 @@ from pywinauto import Desktop
 RUNNER_TEMP = Path(os.environ["RUNNER_TEMP"])
 INSTALL_DIR = RUNNER_TEMP / "update-proof-app"
 DIAG_DIR = RUNNER_TEMP / "update-proof-diagnostics"
-APP_DATA = Path(os.environ["APPDATA"])
+# Electron resolves userData from the Windows Roaming shell folder, not from the APPDATA variable, so the app-data
+# root is read from the shell. The CI runner is disposable; nothing here is redirected.
+APP_DATA = None  # set in main() from known_folder("roaming")
 MARKER = f"UPDATE-PROOF-{os.environ.get('GITHUB_RUN_ID', 'local')}"
 # Credentials must never reach the app or the harness environment.
 SECRET_ENV_NAMES = ("GH_TOKEN", "GITHUB_TOKEN")
@@ -293,6 +295,7 @@ class _GUID(ctypes.Structure):
 
 
 KNOWN_FOLDER_IDS = {
+    "roaming": "3EB685DB-65F9-4CF6-A03A-E3EF65729F3D",
     "local_appdata": "F1B32785-6FBA-4FCF-9D55-7B8E7F157091",
     "program_files": "905E63B6-C1BF-494E-B29C-65B732D3D21A",
     "program_files_x86": "7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E",
@@ -633,6 +636,9 @@ def stop_after_failure():
 
 
 def run_proof(evidence):
+    global APP_DATA
+    APP_DATA = Path(known_folder("roaming"))
+    evidence["app_data_root"] = "roaming shell folder"
     v1_version = os.environ["V1_TAG"].lstrip("v")
     v2_version = os.environ["V2_TAG"].lstrip("v")
     publisher = os.environ["WINDOWS_PUBLISHER_NAME"]
