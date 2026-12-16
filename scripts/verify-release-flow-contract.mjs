@@ -124,4 +124,26 @@ assert.ok(updateProof.includes('update-proof-diagnostics') && updateProof.includ
 assert.ok(validate.includes("'rev-list', '--parents'") && validate.includes('parents.length > 2'), 'the validator must refuse octopus merges and root commits explicitly')
 assert.ok(behaviorTests.includes('two-parent merge whose net change is a version commit') && behaviorTests.includes('two-parent merge that carries app code'), 'behavior tests must cover accepted and refused merge commits')
 
+// Release base policy: bounded by the push event's previous tip, never by HEAD^1 alone; manual path accepts only two-parent merges.
+assert.ok(!validate.includes('${sha}^1'), 'the validator must not judge a release by HEAD^1 alone')
+assert.ok(validate.includes('GITHUB_EVENT_BEFORE') && validate.includes("'merge-base', '--is-ancestor'") && validate.includes('RELEASE_BASE_OUTPUT'), 'the validator must bound releases by the push event and retain the base')
+assert.ok(validate.includes('two-parent merge commit') && validate.includes('real previous branch tip'), 'the validator must refuse unbounded manual squash or rebase commits and fake base tips')
+assert.equal((releaseWorkflow.match(/GITHUB_EVENT_BEFORE: \$\{\{ github\.event\.before \}\}/g) ?? []).length, 1, 'the build job must bound its validation by the push event')
+assert.ok(releaseWorkflow.includes('EVENT_BEFORE: ${{ github.event.before }}') && releaseWorkflow.includes('echo "GITHUB_EVENT_BEFORE=$EVENT_BEFORE"'), 'the staging job must bound its validation by the same push event')
+assert.ok(releaseWorkflow.includes('name: windows-release-base') && releaseWorkflow.includes('run-id: ${{ inputs.source_run_id }}'), 'a manual retry must use the base the source run validated')
+assert.ok(behaviorTests.includes('multi-commit landing whose earlier commit carries app code') && behaviorTests.includes('previous tip is not an ancestor') && behaviorTests.includes('squash or rebase commit on the manual path'), 'behavior tests must cover multi-commit, ambiguous-base, and manual squash cases')
+assert.ok(behaviorTests.includes('older tags and an unrelated draft present'), 'behavior tests must cover the first release with older tags and drafts present')
+
+// Installer preview smoke: an unsigned disposable artifact, no debugging switch, no listener, no credentials, read-only.
+const [releaseDesktop, smoke] = await Promise.all([
+  read('.github/workflows/release-desktop.yml'),
+  read('scripts/windows-installer-smoke.py')
+])
+assert.ok(releaseDesktop.includes('permissions:\n  contents: read') && !releaseDesktop.includes('secrets.') && !releaseDesktop.includes('GH_TOKEN'), 'the installer preview must hold read-only scope and no credentials')
+assert.ok(releaseDesktop.includes('python -m pip install pywinauto==0.6.9') && releaseDesktop.includes('python scripts/windows-installer-smoke.py'), 'the preview job must run the pinned UI Automation smoke test')
+assert.ok(!releaseDesktop.includes('--remote-debugging') && !smoke.includes('--remote-debugging') && !smoke.includes('playwright') && !smoke.includes('connect_over_cdp'), 'the installer smoke must use no debugging switch or browser driver')
+assert.ok(smoke.includes('"Settings"') && smoke.includes('sentinel_survived_relaunch') && smoke.includes('"signature_checked": False'), 'the smoke must check Settings, the sentinel after relaunch, and must not claim a signature')
+assert.ok(smoke.includes('isolate_profile') && smoke.includes('smoke-appdata') && smoke.includes('stop_after_failure'), 'the smoke must run in an isolated profile and stop only after diagnostics')
+assert.ok(!smoke.includes('except Exception:\n        pass') && !smoke.includes('skip'), 'the smoke must never pass by skipping or swallowing a failure')
+
 console.log('Release-flow contract, token scope, default-off gate, and validation ordering are valid.')

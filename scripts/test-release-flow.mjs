@@ -123,7 +123,21 @@ async function createFixture() {
   await git(root, ['checkout', '-q', '--detach', base])
   await git(root, ['merge', '--no-ff', '-q', '-m', 'merge version and app code', mixedBranch])
   const mergedAppCode = await git(root, ['rev-parse', 'HEAD'])
-  return { root, shas: { base, valid, appCode, downgrade, mergedVersion, mergedAppCode } }
+  // Multi-commit landing (a rebase of two commits): app code first, then a version-only commit.
+  // The last commit alone looks valid against its parent; only the range from the previous tip exposes the app code.
+  await git(root, ['checkout', '-q', '--detach', base])
+  const appFirst = await commitTree(root, 'app code first', {
+    'apps/desktop/src/main/index.ts': 'export {}\n'
+  })
+  const versionLast = await commitTree(root, 'version last', {
+    'apps/desktop/package.json': pkg('1.1.0'),
+    'apps/desktop/CHANGELOG.md': changelog('1.1.0', '1.0.0'),
+    '.changeset/feature-one.md': null
+  })
+  return {
+    root,
+    shas: { base, valid, appCode, downgrade, mergedVersion, mergedAppCode, appFirst, versionLast }
+  }
 }
 
 // Synthetic installer bytes only; never signed, never uploaded anywhere.
@@ -289,7 +303,8 @@ async function startMockGitHub() {
   }
 }
 
-async function runStage(root, { sha, tag, base, env = {} }) {
+// `before` is the push event's previous branch tip. By default each run is a push whose previous tip is the fixture base.
+async function runStage(root, { sha, tag, base, before = pushBase, env = {} }) {
   try {
     const { stdout } = await execFileAsync(process.execPath, ['scripts/stage-desktop-release.mjs'], {
       cwd: root,
@@ -300,6 +315,7 @@ async function runStage(root, { sha, tag, base, env = {} }) {
         GH_TOKEN: fixtureToken,
         GITHUB_REPOSITORY: repository,
         GITHUB_SHA: sha,
+        GITHUB_EVENT_BEFORE: before,
         RELEASE_TAG: tag,
         DESKTOP_RELEASE_API_URL: base,
         DESKTOP_RELEASE_UPLOAD_URL: base,
@@ -325,6 +341,7 @@ const asset = (name, digest) => ({ id: 1, name, digest })
 const mock = await startMockGitHub()
 const fixture = await createFixture()
 const { root, shas } = fixture
+const pushBase = shas.base
 const checkout = (sha) => git(root, ['checkout', '-q', '--detach', sha])
 const failures = []
 
@@ -437,10 +454,66 @@ try {
     mock.reset()
     await checkout(shas.mergedVersion)
     await writeReleaseAssets(root)
-    const result = await runStage(root, { sha: shas.mergedVersion, tag: 'v1.1.0', base: mock.base })
+    // No push event (manual path): only the two-parent merge shape is bounded, by its first parent.
+    const result = await runStage(root, { sha: shas.mergedVersion, tag: 'v1.1.0', base: mock.base, before: '' })
     assert.equal(result.ok, true, result.message)
     assert.equal(mock.state.releases.length, 1)
     assert.equal(mock.state.releases[0].draft, false)
+  })
+
+  await scenario('accepts a first release on a push whose whole range is version-only, with older tags and an unrelated draft present', async () => {
+    mock.reset({
+      tags: { 'v0.0.8': shas.base },
+      releases: [{ ...draft(3, [], shas.base), tag_name: 'v0.0.8', name: 'v0.0.8' }]
+    })
+    await checkout(shas.valid)
+    await writeReleaseAssets(root)
+    const result = await runStage(root, { sha: shas.valid, tag: 'v1.1.0', base: mock.base })
+    assert.equal(result.ok, true, result.message)
+    assert.equal(countWrites(mock.state, refsPath), 1, 'only the new tag is created')
+    assert.equal(mock.state.tags.get('v0.0.8'), shas.base, 'older tags are never moved')
+    assert.equal(mock.state.releases.find((release) => release.id === 3).draft, true, 'the unrelated older draft is left alone')
+    assert.equal(mock.state.releases.filter((release) => release.tag_name === 'v1.1.0' && !release.draft).length, 1)
+  })
+
+  await scenario('rejects a multi-commit landing whose earlier commit carries app code, even when the last commit is version-only', async () => {
+    await checkout(shas.versionLast)
+    await writeReleaseAssets(root, { version: '1.1.0' })
+    mock.reset()
+    const result = await runStage(root, { sha: shas.versionLast, tag: 'v1.1.0', base: mock.base })
+    assert.equal(result.ok, false)
+    assert.match(result.message, /Changesets version commit/)
+    assert.equal(mock.state.writes.length, 0)
+  })
+
+  await scenario('rejects a squash or rebase commit on the manual path, where no push range bounds it', async () => {
+    await checkout(shas.valid)
+    await writeReleaseAssets(root)
+    mock.reset()
+    const result = await runStage(root, { sha: shas.valid, tag: 'v1.1.0', base: mock.base, before: '' })
+    assert.equal(result.ok, false)
+    assert.match(result.message, /two-parent merge commit/)
+    assert.equal(mock.state.writes.length, 0)
+  })
+
+  await scenario('rejects a push whose previous tip is not an ancestor of the release commit before any write', async () => {
+    await checkout(shas.valid)
+    await writeReleaseAssets(root)
+    mock.reset()
+    const result = await runStage(root, { sha: shas.valid, tag: 'v1.1.0', base: mock.base, before: shas.mergedAppCode })
+    assert.equal(result.ok, false)
+    assert.match(result.message, /ancestor/)
+    assert.equal(mock.state.writes.length, 0)
+  })
+
+  await scenario('rejects a push with no real previous tip (a new branch) before any write', async () => {
+    await checkout(shas.valid)
+    await writeReleaseAssets(root)
+    mock.reset()
+    const result = await runStage(root, { sha: shas.valid, tag: 'v1.1.0', base: mock.base, before: '0'.repeat(40) })
+    assert.equal(result.ok, false)
+    assert.match(result.message, /real previous branch tip/)
+    assert.equal(mock.state.writes.length, 0)
   })
 
   await scenario('rejects a two-parent merge that carries app code before any write', async () => {
