@@ -101,7 +101,29 @@ async function createFixture() {
     'apps/desktop/CHANGELOG.md': changelog('0.9.0', '1.0.0'),
     '.changeset/feature-one.md': null
   })
-  return { root, shas: { base, valid, appCode, downgrade } }
+  // Merge commit (the repository's convention): a version-only branch merged into base with --no-ff.
+  // The release commit is judged by its net change against its first parent, which is the base branch.
+  await git(root, ['checkout', '-q', '--detach', base])
+  const versionBranch = await commitTree(root, 'version branch', {
+    'apps/desktop/package.json': pkg('1.1.0'),
+    'apps/desktop/CHANGELOG.md': changelog('1.1.0', '1.0.0'),
+    '.changeset/feature-one.md': null
+  })
+  await git(root, ['checkout', '-q', '--detach', base])
+  await git(root, ['merge', '--no-ff', '-q', '-m', 'merge version 1.1.0', versionBranch])
+  const mergedVersion = await git(root, ['rev-parse', 'HEAD'])
+  // Merge commit carrying app code: the merged net change includes app code, so it must be refused.
+  await git(root, ['checkout', '-q', '--detach', base])
+  const mixedBranch = await commitTree(root, 'version and app code branch', {
+    'apps/desktop/package.json': pkg('1.1.0'),
+    'apps/desktop/CHANGELOG.md': changelog('1.1.0', '1.0.0'),
+    '.changeset/feature-one.md': null,
+    'apps/desktop/src/main/index.ts': 'export {}\n'
+  })
+  await git(root, ['checkout', '-q', '--detach', base])
+  await git(root, ['merge', '--no-ff', '-q', '-m', 'merge version and app code', mixedBranch])
+  const mergedAppCode = await git(root, ['rev-parse', 'HEAD'])
+  return { root, shas: { base, valid, appCode, downgrade, mergedVersion, mergedAppCode } }
 }
 
 // Synthetic installer bytes only; never signed, never uploaded anywhere.
@@ -408,6 +430,26 @@ try {
     mock.reset()
     const result = await runStage(root, { sha: shas.appCode, tag: 'v1.1.0', base: mock.base })
     assert.equal(result.ok, false)
+    assert.equal(mock.state.writes.length, 0)
+  })
+
+  await scenario('accepts a two-parent merge whose net change is a version commit, judged against its base parent', async () => {
+    mock.reset()
+    await checkout(shas.mergedVersion)
+    await writeReleaseAssets(root)
+    const result = await runStage(root, { sha: shas.mergedVersion, tag: 'v1.1.0', base: mock.base })
+    assert.equal(result.ok, true, result.message)
+    assert.equal(mock.state.releases.length, 1)
+    assert.equal(mock.state.releases[0].draft, false)
+  })
+
+  await scenario('rejects a two-parent merge that carries app code before any write', async () => {
+    await checkout(shas.mergedAppCode)
+    await writeReleaseAssets(root)
+    mock.reset()
+    const result = await runStage(root, { sha: shas.mergedAppCode, tag: 'v1.1.0', base: mock.base })
+    assert.equal(result.ok, false)
+    assert.match(result.message, /Changesets version commit/)
     assert.equal(mock.state.writes.length, 0)
   })
 

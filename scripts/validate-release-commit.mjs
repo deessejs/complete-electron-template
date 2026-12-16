@@ -11,7 +11,14 @@ if (git(['rev-parse', 'HEAD']).toLowerCase() !== sha) {
   throw new Error('The checked-out HEAD must be the exact commit being validated.')
 }
 
-const parent = git(['rev-parse', `${sha}^1`]).toLowerCase()
+// Accepted shapes: a squash or rebase commit (one parent), or a merge commit (two parents) whose first parent is
+// the base branch. A merge is judged by its net change against that first parent, which is what gets released.
+// Octopus merges (three or more parents) and root commits are refused.
+const parents = git(['rev-list', '--parents', '-n', '1', sha]).split(' ').slice(1)
+if (parents.length < 1 || parents.length > 2) {
+  throw new Error('A release commit must have one parent (squash or rebase) or two (a merge into the base branch).')
+}
+const parent = parents[0].toLowerCase()
 // --no-renames keeps every path visible, so a moved file cannot hide an app-code change.
 const changes = git(['diff', '--no-renames', '--name-status', parent, sha])
   .split(/\r?\n/).filter(Boolean).map((line) => line.split('\t'))

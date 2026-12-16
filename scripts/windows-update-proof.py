@@ -2,45 +2,53 @@
 
 Steps (every wait is condition-based with a fixed timeout; nothing sleeps for a guessed interval):
 
-1. Silently installs the real v1 installer into a fresh directory (NSIS /S /D=).
-2. Verifies the install from official installed-version sources: the NSIS uninstall registration
-   (DisplayName, DisplayVersion, InstallLocation), the installed executable's Authenticode signature
-   against the owner-supplied publisher, and its ProductVersion. Any mismatch or missing source fails.
-3. Launches v1 through the packaged app's existing remote-debugging switch (the same switch
-   scripts/ci-desktop-smoke.py uses), so the app creates its own database through its own migrations.
-4. Records a distinct row in that database while no app process is running.
-5. Relaunches v1 and uses the app's existing update controls ("Download", "Restart to update") so the
-   app's built-in updater fetches and applies the real v2 release.
-6. Waits until the installer has finished and the installed version is v2, then stops only the copies
-   the updater relaunched from the install directory, by process id.
-7. Launches v2 and verifies the installed signature and version again, the visible v2 text, the
-   pre-migration backup written by v2 (which must contain the recorded row), and that the same row
-   survives in the same database file.
+1. Silently installs the real v1 installer into a fresh directory (NSIS /S /D=) and verifies the install from
+   official sources: the NSIS uninstall registration (DisplayName, DisplayVersion, InstallLocation), the
+   executable's ProductVersion, and its Authenticode signature against the owner-supplied publisher.
+   A missing or mismatched source fails the run.
+2. Drives the app only through Windows UI Automation (pywinauto, backend "uia"). The app is started with no
+   extra switches: no remote-debugging port and no new listener.
+3. Starts v1. Readiness is the app's own visible page, which the app shows only after its migrations.
+   The database location is discovered by diffing the app-data folder across that first launch: exactly one
+   new "<app>/data/database.sqlite" must appear. The app's name is not assumed.
+4. Records a distinct row while no app process is running.
+5. Starts v1 again, uses the app's own "Download" and "Restart to update" controls, and waits for it to quit.
+6. Waits for the NSIS updater to finish, for the installed executable to report v2, and for the app to be
+   relaunched by its own updater. No process is killed to make this happen.
+7. Verifies v2 again, waits for the v2 page, then checks the v2 pre-migration backup (integrity ok and
+   containing the recorded row), the same database file, and the same row.
+8. Closes the app in order: a close request to its process tree (taskkill without /F), then a wait for exit.
 
-Only one app process may run at a time; every launch asserts that none is running and that the
-debugging port is free. Credentials are not used here and are removed from the environment of the app.
-Every failure is written to the evidence file together with diagnostics before the run exits non-zero.
+Failures: diagnostics are captured first. They never include the database file, credentials, or row contents,
+and logs are redacted and capped. Only after that is anything forcibly stopped, and the stop is recorded.
 """
 import hashlib
 import json
 import os
+import re
 import shutil
-import socket
 import sqlite3
 import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from playwright.sync_api import expect, sync_playwright
+from pywinauto import Desktop
 
-CDP_PORT = 9222
-INSTALL_DIR = Path(os.environ["RUNNER_TEMP"]) / "update-proof-app"
-DIAG_DIR = Path(os.environ["RUNNER_TEMP"]) / "update-proof-diagnostics"
+RUNNER_TEMP = Path(os.environ["RUNNER_TEMP"])
+INSTALL_DIR = RUNNER_TEMP / "update-proof-app"
+DIAG_DIR = RUNNER_TEMP / "update-proof-diagnostics"
+APP_DATA = Path(os.environ["APPDATA"])
 MARKER = f"UPDATE-PROOF-{os.environ.get('GITHUB_RUN_ID', 'local')}"
 # Credentials must never reach the app or the harness environment.
 SECRET_ENV_NAMES = ("GH_TOKEN", "GITHUB_TOKEN")
-TIMEOUTS = {"window": 180, "installer": 900, "app_exit": 300, "process_exit": 120, "update_ready": 900}
+TIMEOUTS = {"window": 180, "installer": 900, "update_ready": 900, "app_exit": 120}
+LOG_TAIL_CHARACTERS = 200_000
+REDACTIONS = [
+    (re.compile(r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}"), "[REDACTED]"),
+    (re.compile(r"(?i)\bbearer\s+[^\s\"']+"), "Bearer [REDACTED]"),
+    (re.compile(r"(?i)((?:token|secret|password|passwd|authorization|api[_-]?key)[\"']?\s*[:=]\s*[\"']?)[^\s\"',;]+"), r"\1[REDACTED]"),
+]
 
 
 def log(message):
@@ -51,7 +59,13 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def event(evidence, name, **details):
+    evidence.setdefault("timeline", []).append({"at": now(), "event": name, **details})
+    log(name)
+
+
 def product_name():
+    # NSIS registers the uninstall entry under the electron-builder productName, which is what we match.
     config = json.loads(Path("apps/desktop/electron-builder.json").read_text(encoding="utf-8"))
     name = config.get("productName")
     if not name:
@@ -66,6 +80,10 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def normalize(text):
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def run_ps(command):
     return subprocess.check_output(["powershell", "-NoProfile", "-NonInteractive", "-Command", command], text=True)
 
@@ -78,25 +96,25 @@ def ps_json(command):
     return data if isinstance(data, list) else [data]
 
 
+def when(condition):
+    return True if condition else None
+
+
 def wait_for(predicate, timeout, description, interval=2):
+    """Polls until the predicate returns a value that is not None, or fails at the deadline with the last error."""
     deadline = time.monotonic() + timeout
+    last_error = None
     while True:
-        value = predicate()
-        if value:
-            return value
-        if time.monotonic() >= deadline:
-            raise RuntimeError(f"Timed out after {timeout}s waiting for {description}")
-        time.sleep(interval)
-
-
-def port_is_free(port):
-    with socket.socket() as probe:
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            probe.bind(("127.0.0.1", port))
-        except OSError:
-            return False
-    return True
+            value = predicate()
+            if value is not None:
+                return value
+        except Exception as error:  # transient UI Automation errors are retried until the deadline
+            last_error = f"{type(error).__name__}: {error}"
+        if time.monotonic() >= deadline:
+            detail = f" (last error: {last_error})" if last_error else ""
+            raise RuntimeError(f"Timed out after {timeout}s waiting for {description}{detail}")
+        time.sleep(interval)
 
 
 def app_processes():
@@ -188,42 +206,64 @@ def clean_env():
 
 def launch(exe):
     assert_no_app_running("a launch")
-    if not port_is_free(CDP_PORT):
-        raise RuntimeError(f"Debugging port {CDP_PORT} is already in use")
-    return subprocess.Popen(
-        [str(exe), f"--remote-debugging-port={CDP_PORT}", "--remote-debugging-address=127.0.0.1"],
-        env=clean_env(),
-    )
+    # No debugging switch and no listener: the app starts exactly as an installed user starts it.
+    return subprocess.Popen([str(exe)], env=clean_env())
 
 
-def stop(process):
-    # Stops only the process tree this harness launched, by process id, then confirms none remain.
-    if process.poll() is None:
-        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], check=False)
-    process.wait(timeout=TIMEOUTS["process_exit"])
-    wait_for(lambda: not app_processes(), TIMEOUTS["process_exit"], "every app process to exit")
-
-
-def connect(playwright, process):
-    def attempt():
-        if process.poll() is not None:
-            raise RuntimeError(f"The app exited with {process.returncode} before its renderer was reachable")
+def app_window():
+    """The top-level window owned by one of this install's processes, found through UI Automation."""
+    pids = {process["Id"] for process in app_processes()}
+    if not pids:
+        return None
+    for window in Desktop(backend="uia").windows():
         try:
-            return playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{CDP_PORT}", timeout=2000)
+            if window.process_id() in pids:
+                return window
         except Exception:
+            continue
+    return None
+
+
+def page_text(window):
+    names = [element.window_text() for element in window.descendants()]
+    return normalize(" ".join(name for name in names if name))
+
+
+def wait_for_text(text, timeout, description):
+    def visible():
+        window = app_window()
+        if window is not None and normalize(text) in page_text(window):
+            return window
+        return None
+    return wait_for(visible, timeout, description)
+
+
+def click_button(name, timeout):
+    def find():
+        window = app_window()
+        if window is None:
             return None
-    return wait_for(attempt, TIMEOUTS["window"], "the packaged app's remote-debugging endpoint")
+        matches = window.descendants(control_type="Button", title=name)
+        return matches[0] if matches else None
+    button = wait_for(find, timeout, f"the '{name}' button")
+    button.set_focus()
+    button.click_input()
 
 
-def first_page(browser):
-    return wait_for(lambda: (browser.contexts[0].pages or [None])[0], TIMEOUTS["window"], "the renderer page")
+def app_databases():
+    return set(APP_DATA.glob("*/data/database.sqlite"))
 
 
-def database_path():
-    database = Path(os.environ["APPDATA"]) / PRODUCT / "data" / "database.sqlite"
-    if not database.exists():
-        raise RuntimeError(f"The app database was not created at {database}")
-    return database
+def close_app_in_order(evidence, label):
+    """Asks the app's own windows to close, then waits for the process tree to exit. Nothing is forced here."""
+    window = app_window()
+    if window is None:
+        raise RuntimeError(f"{label}: no app window was found to close in order")
+    pid = window.process_id()
+    result = subprocess.run(["taskkill", "/PID", str(pid), "/T"], capture_output=True, text=True, check=False)
+    event(evidence, f"{label}: close requested", pid=pid, taskkill_exit_code=result.returncode)
+    wait_for(lambda: when(not app_processes()), TIMEOUTS["app_exit"], f"{label}: the app to exit after a close request")
+    event(evidence, f"{label}: app exited")
 
 
 def seed(database):
@@ -259,52 +299,117 @@ def pre_migration_backup(database, version):
     return {"file": backup.name, "integrity_check": integrity, "recorded_row_present": has_row == 1}
 
 
-def stop_relaunched_copies(evidence):
-    # The updater relaunches the updated app without the debugging switch. Stop only copies from this install directory.
-    stopped = []
-    for process in app_processes():
-        stopped.append({"id": process["Id"], "name": process["ProcessName"]})
-        subprocess.run(["taskkill", "/PID", str(process["Id"]), "/T", "/F"], check=False)
-    wait_for(lambda: not app_processes(), TIMEOUTS["process_exit"], "relaunched copies to exit")
-    evidence["relaunched_copies_stopped"] = stopped
-
-
-def wait_for_update_applied(exe, installer_stem, version):
-    def applied():
-        running = ps_json(
+def wait_for_relaunched_update(exe, installer_stem, version, evidence):
+    """The installer has finished, the installed executable reports the new version, and the app is running again."""
+    def ready():
+        installer_running = ps_json(
             "Get-Process -Name '" + installer_stem + "' -ErrorAction SilentlyContinue | Select-Object Id, ProcessName | ConvertTo-Json -Compress"
         )
-        return safe_file_version(exe) == version and not running
-    wait_for(applied, TIMEOUTS["installer"], f"the installer to finish and install v{version}", interval=5)
+        if installer_running or safe_file_version(exe) != version:
+            return None
+        return app_processes() or None
+    relaunched = wait_for(ready, TIMEOUTS["installer"], f"the installer to finish and the updater to relaunch v{version}", interval=5)
+    event(evidence, f"updater installed and relaunched v{version}", relaunched_processes=len(relaunched))
+
+
+def top_level_windows():
+    pids = {process["Id"] for process in app_processes()}
+    windows = []
+    for window in Desktop(backend="uia").windows():
+        try:
+            if window.process_id() in pids:
+                windows.append({"title": window.window_text(), "class": window.class_name(), "pid": window.process_id()})
+        except Exception:
+            continue
+    return windows
+
+
+def database_summary(evidence):
+    # Read-only counts and integrity only. Row contents are never copied out of the database.
+    if "database" not in evidence:
+        return "skipped: the app database was never located"
+    if app_processes():
+        return "skipped: the app is still running and holds the database"
+    connection = sqlite3.connect(f"{Path(evidence['database']).as_uri()}?mode=ro", uri=True)
+    try:
+        tables = [row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+        counts = {name: connection.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0] for name in tables}
+        summary = {
+            "integrity_check": connection.execute("PRAGMA integrity_check").fetchone()[0],
+            "journal_mode": connection.execute("PRAGMA journal_mode").fetchone()[0],
+            "table_row_counts": counts,
+        }
+        if "posts" in tables:
+            summary["recorded_row_present"] = connection.execute(
+                "SELECT COUNT(*) FROM posts WHERE title = ?", (MARKER,)).fetchone()[0] == 1
+        return summary
+    finally:
+        connection.close()
+
+
+def sanitize(text):
+    profile = os.environ.get("USERPROFILE")
+    if profile:
+        text = text.replace(profile, "%USERPROFILE%")
+    for pattern, replacement in REDACTIONS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def copy_sanitized_logs(evidence):
+    if "database" not in evidence:
+        return
+    source = Path(evidence["database"]).parent.parent / "logs"
+    if not source.is_dir():
+        return
+    target = DIAG_DIR / "app-logs"
+    target.mkdir(parents=True, exist_ok=True)
+    for file in source.iterdir():
+        if file.is_file():
+            tail = file.read_bytes()[-LOG_TAIL_CHARACTERS:].decode("utf-8", errors="replace")
+            (target / file.name).write_text(sanitize(tail), encoding="utf-8")
+
+
+def capture(notes, name, action):
+    try:
+        notes[name] = action()
+    except Exception as error:  # diagnostics must never hide the original failure
+        notes[name] = f"unavailable: {type(error).__name__}: {error}"
+
+
+def app_data_entries():
+    # File names only, for the app folders that hold a data directory. Contents are never read here.
+    return {str(folder.relative_to(APP_DATA)): sorted(child.name for child in folder.iterdir())
+            for folder in APP_DATA.glob("*/data")}
 
 
 def collect_diagnostics(evidence):
     DIAG_DIR.mkdir(parents=True, exist_ok=True)
     notes = {}
-
-    def capture(name, action):
-        try:
-            notes[name] = action()
-        except Exception as error:  # diagnostics must never hide the original failure
-            notes[name] = f"unavailable: {type(error).__name__}: {error}"
-
-    capture("app_processes", app_processes)
-    capture("registrations", installed_registrations)
-    capture("install_dir_listing", lambda: sorted(p.name for p in INSTALL_DIR.iterdir()) if INSTALL_DIR.exists() else "missing")
-    capture("installed_product_version", lambda: safe_file_version(app_exe()))
-    capture("appdata_listing", lambda: sorted(p.name for p in (Path(os.environ["APPDATA"]) / PRODUCT).iterdir()))
-    capture("updater_cache_listing", lambda: [str(p) for p in Path(os.environ["LOCALAPPDATA"]).glob("*-updater")])
+    capture(notes, "app_processes", lambda: [{"id": p["Id"], "name": p["ProcessName"]} for p in app_processes()])
+    capture(notes, "top_level_windows", top_level_windows)
+    capture(notes, "registrations", installed_registrations)
+    capture(notes, "install_dir_entries", lambda: sorted(p.name for p in INSTALL_DIR.iterdir()) if INSTALL_DIR.exists() else "missing")
+    capture(notes, "installed_product_version", lambda: safe_file_version(app_exe()))
+    capture(notes, "app_data_entries", app_data_entries)
+    capture(notes, "updater_cache_entries", lambda: sorted(p.name for p in Path(os.environ["LOCALAPPDATA"]).glob("*-updater")))
+    capture(notes, "database_summary", lambda: database_summary(evidence))
     (DIAG_DIR / "notes.json").write_text(json.dumps(notes, indent=2, default=str), encoding="utf-8")
-    logs = Path(os.environ["APPDATA"]) / PRODUCT / "logs"
-    if logs.exists():
-        shutil.copytree(logs, DIAG_DIR / "app-logs", dirs_exist_ok=True)
-    database = Path(os.environ["APPDATA"]) / PRODUCT / "data" / "database.sqlite"
-    if database.exists() and not app_processes():
-        shutil.copy2(database, DIAG_DIR / "database.sqlite")
+    capture(notes, "app_logs", lambda: copy_sanitized_logs(evidence))
     evidence["diagnostics_dir"] = str(DIAG_DIR)
 
 
-def run_proof(evidence, playwright):
+def stop_after_failure():
+    # The only forced stop in this harness. It runs after diagnostics are captured and is recorded in the evidence.
+    stopped = []
+    for process in app_processes():
+        stopped.append({"id": process["Id"], "name": process["ProcessName"]})
+        subprocess.run(["taskkill", "/PID", str(process["Id"]), "/T", "/F"], check=False)
+    return stopped
+
+
+def run_proof(evidence):
     v1_version = os.environ["V1_TAG"].lstrip("v")
     v2_version = os.environ["V2_TAG"].lstrip("v")
     publisher = os.environ["WINDOWS_PUBLISHER_NAME"]
@@ -312,65 +417,60 @@ def run_proof(evidence, playwright):
     installer_v2 = Path(os.environ["V2_INSTALLER"])
 
     install(Path(os.environ["V1_INSTALLER"]))
+    event(evidence, f"installed v{v1_version} silently")
     exe = app_exe()
     verify_installed(exe, v1_version, publisher, evidence, "installed_v1")
-    log(f"installed and verified v{v1_version}")
 
-    # 1. First run creates the app database through its own migrations.
-    app = launch(exe)
-    try:
-        page = first_page(connect(playwright, app))
-        expect(page.get_by_role("link", name="Settings")).to_be_visible(timeout=TIMEOUTS["window"] * 1000)
-    finally:
-        stop(app)
+    # 1. First launch: the app creates its own database through its own migrations.
+    databases_before = app_databases()
+    launch(exe)
+    wait_for_text("Settings", TIMEOUTS["window"], "the first page, which the app shows after its migrations")
+    created = app_databases() - databases_before
+    if len(created) != 1:
+        raise RuntimeError(f"Expected the first launch to create exactly one app database, found {len(created)}")
+    database = created.pop()
+    evidence["database"] = str(database)
+    evidence["database_location"] = str(database.relative_to(APP_DATA))
+    event(evidence, "first launch created the app database", location=evidence["database_location"])
+    close_app_in_order(evidence, "first launch")
 
     # 2. Record a distinct row while no app process is running.
-    database = database_path()
+    assert_no_app_running("seeding the recorded row")
     evidence["seeded_row_id"] = seed(database)
-    log(f"seeded row {evidence['seeded_row_id']}")
+    event(evidence, "seeded the recorded row", row_id=evidence["seeded_row_id"])
 
     # 3. v1 uses its own update controls to fetch and apply v2.
-    app = launch(exe)
-    try:
-        page = first_page(connect(playwright, app))
-        expect(page.get_by_role("link", name="Settings")).to_be_visible(timeout=TIMEOUTS["window"] * 1000)
-        expect(page.get_by_text(f"Version {v2_version} is available")).to_be_visible(timeout=TIMEOUTS["update_ready"] * 1000)
-        page.get_by_role("button", name="Download", exact=True).click()
-        expect(page.get_by_text(f"Version {v2_version} is ready")).to_be_visible(timeout=TIMEOUTS["update_ready"] * 1000)
-        log(f"app downloaded v{v2_version}")
-        page.get_by_role("button", name="Restart to update", exact=True).click()
-        wait_for(lambda: app.poll() is not None, TIMEOUTS["app_exit"], "the app to quit for the update")
-    finally:
-        if app.poll() is None:
-            stop(app)
+    launch(exe)
+    wait_for_text("Settings", TIMEOUTS["window"], "the v1 page")
+    wait_for_text(f"Version {v2_version} is available", TIMEOUTS["update_ready"], f"the app to offer v{v2_version}")
+    click_button("Download", TIMEOUTS["window"])
+    wait_for_text(f"Version {v2_version} is ready", TIMEOUTS["update_ready"], f"the app to finish downloading v{v2_version}")
+    event(evidence, f"app downloaded v{v2_version} through its own control")
+    click_button("Restart to update", TIMEOUTS["window"])
+    wait_for(lambda: when(not app_processes()), TIMEOUTS["app_exit"], "the v1 app to quit for the update")
+    event(evidence, "v1 quit for the update")
 
-    # 4. Wait for the installer to finish and the installed version to become v2, then remove relaunched copies.
-    wait_for_update_applied(exe, installer_v2.stem, v2_version)
-    log(f"installer applied v{v2_version}")
-    stop_relaunched_copies(evidence)
-    assert_no_app_running("the updated launch")
+    # 4. The updater installs v2 and relaunches the app. Nothing is killed; the relaunch is observed.
+    wait_for_relaunched_update(exe, installer_v2.stem, v2_version, evidence)
     verify_installed(exe, v2_version, publisher, evidence, "installed_v2")
 
-    # 5. Restart the updated app: visible v2 text, backup written by v2, and the same row.
-    app = launch(exe)
-    try:
-        page = first_page(connect(playwright, app))
-        expect(page.get_by_role("link", name="Settings")).to_be_visible(timeout=TIMEOUTS["window"] * 1000)
-        expect(page.get_by_text(expected_v2_text)).to_be_visible(timeout=TIMEOUTS["window"] * 1000)
-        evidence["visible_v2_text"] = expected_v2_text
-    finally:
-        stop(app)
+    # 5. The relaunched v2 must show its own page (after its migrations) and use the same database.
+    wait_for_text(expected_v2_text, TIMEOUTS["window"], "the v2 page with its visible text")
+    evidence["visible_v2_text"] = expected_v2_text
+    event(evidence, f"observed v{v2_version} page")
+    if app_databases() != {database}:
+        raise RuntimeError(f"Expected the same single database after the update, found {sorted(app_databases())}")
+    close_app_in_order(evidence, "updated launch")
 
-    if database_path() != database:
-        raise RuntimeError("The app used a different database after the update")
+    # 6. Check the database only after the app has exited cleanly.
+    assert_no_app_running("checking the database after the update")
     rows = rows_with_marker(database)
     if rows != [(evidence["seeded_row_id"], MARKER)]:
         raise RuntimeError(f"Recorded row changed or disappeared after the update: {rows}")
-    evidence["row_after_update"] = {"id": rows[0][0], "title": rows[0][1]}
+    evidence["row_after_update"] = {"id": rows[0][0]}
     evidence["pre_migration_backup_v2"] = pre_migration_backup(database, v2_version)
     if not evidence["pre_migration_backup_v2"]["recorded_row_present"]:
         raise RuntimeError("The v2 pre-migration backup does not contain the recorded row")
-    evidence["database"] = str(database)
 
 
 def main():
@@ -387,13 +487,16 @@ def main():
     }
     evidence_path = Path(os.environ["EVIDENCE_PATH"])
     try:
-        with sync_playwright() as playwright:
-            run_proof(evidence, playwright)
+        run_proof(evidence)
         evidence["status"] = "passed"
         log("proof passed")
     except Exception as error:
         evidence["error"] = f"{type(error).__name__}: {error}"
         collect_diagnostics(evidence)
+        try:
+            evidence["stopped_after_diagnostics"] = stop_after_failure()
+        except Exception as cleanup_error:
+            evidence["cleanup_error"] = f"{type(cleanup_error).__name__}: {cleanup_error}"
         log(f"proof failed: {evidence['error']}")
         raise
     finally:

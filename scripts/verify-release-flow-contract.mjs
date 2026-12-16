@@ -12,11 +12,12 @@ const [publisher, releaseWorkflow, versionWorkflow, stage, validate, behaviorWor
   read('.github/workflows/release-flow-behavior.yml'),
   read('scripts/check-generated-defaults.mjs')
 ])
-const [templateRelease, updateProof, updateTarget, updateHarness] = await Promise.all([
+const [templateRelease, updateProof, updateTarget, updateHarness, behaviorTests] = await Promise.all([
   read('.github/workflows/template-windows-release.yml'),
   read('.github/workflows/template-windows-update-proof.yml'),
   read('apps/desktop/src/main/update-target.ts'),
-  read('scripts/windows-update-proof.py')
+  read('scripts/windows-update-proof.py'),
+  read('scripts/test-release-flow.mjs')
 ])
 
 // Token and secret scope: the signing job reads secrets but never holds a write token; the staging job holds the write token but never reads secrets.
@@ -97,6 +98,30 @@ assert.ok(updateHarness.includes('SECRET_ENV_NAMES = ("GH_TOKEN", "GITHUB_TOKEN"
 
 // Proof determinism: no fixed sleep decides relaunch handling; waits are condition-based with timeouts.
 assert.ok(!updateHarness.includes('time.sleep(30)') && !updateHarness.includes('relaunched copies to sleep'), 'relaunch handling must not depend on a fixed sleep')
-assert.ok(updateHarness.includes('def wait_for_update_applied') && updateHarness.includes('def verify_installed') && updateHarness.includes('def pre_migration_backup'), 'harness must verify installed sources, applied update, and the v2 backup')
+assert.ok(updateHarness.includes('def wait_for_relaunched_update') && updateHarness.includes('def verify_installed') && updateHarness.includes('def pre_migration_backup'), 'harness must verify installed sources, applied update, and the v2 backup')
+
+// UI driver: Windows UI Automation only. No debugging switch, no listener, and the driver is pinned.
+assert.ok(!updateHarness.includes('--remote-debugging') && !updateHarness.includes('connect_over_cdp') && !updateHarness.includes('playwright'), 'the proof must not use a debugging switch, a debugging listener, or a browser driver')
+assert.ok(updateHarness.includes('from pywinauto import Desktop') && updateProof.includes('python -m pip install pywinauto==0.6.9'), 'the UI driver must be pywinauto, pinned in the workflow')
+assert.ok(!updateProof.includes('playwright'), 'the proof workflow must not install a browser driver')
+
+// Database location: discovered from the app's own first launch, never assumed from the product name.
+assert.ok(updateHarness.includes('def app_databases') && updateHarness.includes('exactly one app database'), 'the database must be located by diffing the app-data folder across the first launch')
+assert.ok(updateHarness.includes('"*/data/database.sqlite"') && updateHarness.includes('pre-migration-{version}.backup'), 'the database and backup names must match packages/db and the desktop userData layout')
+
+// Shutdown: orderly by default. The only forced stop is the failure cleanup, which runs after diagnostics are captured.
+assert.ok(updateHarness.includes('def close_app_in_order') && !updateHarness.includes('def stop_relaunched_copies'), 'the app must be closed in order; relaunched copies are observed, not killed')
+assert.equal((updateHarness.match(/"\/F"/g) ?? []).length, 1, 'only the failure cleanup may force-stop a process')
+assert.ok(updateHarness.indexOf('def stop_after_failure') < updateHarness.indexOf('"/F"') && updateHarness.indexOf('"/F"') < updateHarness.indexOf('def run_proof'), 'the forced stop must live in the failure cleanup')
+assert.ok(!/\btime\.sleep\(\s*\d{2,}/.test(updateHarness), 'no long fixed sleep may decide any step')
+
+// Diagnostics: sanitized. The database file is never copied and logs pass through redaction.
+assert.ok(!updateHarness.includes('shutil.copy') && !updateHarness.includes('copy2('), 'diagnostics must never copy the app database')
+assert.ok(updateHarness.includes('def sanitize') && updateHarness.includes('REDACTIONS') && updateHarness.includes('LOG_TAIL_CHARACTERS'), 'diagnostic logs must be redacted and capped')
+assert.ok(updateProof.includes('update-proof-diagnostics') && updateProof.includes('update-proof-evidence.json'), 'the proof workflow must retain the evidence and the sanitized diagnostics')
+
+// Merge strategy: the validator accepts one-parent or two-parent commits, and the behavior tests cover both merge shapes.
+assert.ok(validate.includes("'rev-list', '--parents'") && validate.includes('parents.length > 2'), 'the validator must refuse octopus merges and root commits explicitly')
+assert.ok(behaviorTests.includes('two-parent merge whose net change is a version commit') && behaviorTests.includes('two-parent merge that carries app code'), 'behavior tests must cover accepted and refused merge commits')
 
 console.log('Release-flow contract, token scope, default-off gate, and validation ordering are valid.')
