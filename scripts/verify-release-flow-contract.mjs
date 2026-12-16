@@ -67,7 +67,7 @@ assert.ok(behaviorWorkflow.includes('node scripts/test-release-flow.mjs') && !be
 assert.ok(defaults.includes('const updatesEnabled = false') || defaults.includes('unconfigured'), 'generated-project defaults must remain disabled')
 
 // The generic publish path keeps the template hard block and never sets the template opt-in.
-assert.ok(!publishWorkflow.includes('DESKTOP_RELEASE_TEMPLATE_OPT_IN'), 'the generic publish workflow must never set the template opt-in')
+assert.ok(!releaseWorkflow.includes('DESKTOP_RELEASE_TEMPLATE_OPT_IN'), 'the generic publish workflow must never set the template opt-in')
 
 // Template release: manual only, template-only, default-off, environment-gated, opt-in overlay before validation.
 const templateBuild = templateRelease.slice(templateRelease.indexOf('  build-signed-windows:'), templateRelease.indexOf('  stage-release:'))
