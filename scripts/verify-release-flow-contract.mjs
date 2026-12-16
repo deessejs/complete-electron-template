@@ -98,7 +98,7 @@ assert.ok(updateHarness.includes('SECRET_ENV_NAMES = ("GH_TOKEN", "GITHUB_TOKEN"
 
 // Proof determinism: no fixed sleep decides relaunch handling; waits are condition-based with timeouts.
 assert.ok(!updateHarness.includes('time.sleep(30)') && !updateHarness.includes('relaunched copies to sleep'), 'relaunch handling must not depend on a fixed sleep')
-assert.ok(updateHarness.includes('def wait_for_relaunched_update') && updateHarness.includes('def verify_installed') && updateHarness.includes('def pre_migration_backup'), 'harness must verify installed sources, applied update, and the v2 backup')
+assert.ok(updateHarness.includes('def wait_for_relaunched_update') && updateHarness.includes('def identify_installed_copy') && updateHarness.includes('def pre_migration_backup'), 'harness must verify installed sources, applied update, and the v2 backup')
 
 // UI driver: Windows UI Automation only. No debugging switch, no listener, and the driver is pinned.
 assert.ok(!updateHarness.includes('--remote-debugging') && !updateHarness.includes('connect_over_cdp') && !updateHarness.includes('playwright'), 'the proof must not use a debugging switch, a debugging listener, or a browser driver')
@@ -142,9 +142,9 @@ const [releaseDesktop, smoke] = await Promise.all([
 assert.ok(releaseDesktop.includes('permissions:\n  contents: read') && !releaseDesktop.includes('secrets.') && !releaseDesktop.includes('GH_TOKEN'), 'the installer preview must hold read-only scope and no credentials')
 assert.ok(releaseDesktop.includes('python -m pip install pywinauto==0.6.9') && releaseDesktop.includes('python scripts/windows-installer-smoke.py'), 'the preview job must run the pinned UI Automation smoke test')
 assert.ok(!releaseDesktop.includes('--remote-debugging') && !smoke.includes('--remote-debugging') && !smoke.includes('playwright') && !smoke.includes('connect_over_cdp'), 'the installer smoke must use no debugging switch or browser driver')
-assert.ok(smoke.includes('"Settings"') && smoke.includes('sentinel_survived_relaunch') && updateHarness.includes('"signature_checked": False'), 'the smoke must check Settings, the sentinel after relaunch, and must not claim a signature')
-assert.ok(smoke.includes('proof.expected_identity()') && smoke.includes('proof.new_registrations') && smoke.includes('proof.verify_new_installation') && !smoke.includes('"/D='), 'the smoke must identify the install from a new registration matched to the derived identity, with no requested directory')
-assert.ok(updateHarness.includes('def expected_identity') && updateHarness.includes('def new_registrations') && updateHarness.includes('def verify_new_installation') && updateHarness.includes('KNOWN_FOLDER_IDS'), 'the identity, new-registration, and shell-folder logic must live in the shared harness')
+assert.ok(smoke.includes('"Settings"') && smoke.includes('sentinel_survived_relaunch') && smoke.includes('publisher=None') && updateHarness.includes('signature_checked'), 'the smoke must check Settings, the sentinel after relaunch, and must not claim a signature')
+assert.ok(smoke.includes('proof.canonical_identity(') && smoke.includes('proof.identify_installed_copy(') && smoke.includes('before=before') && !smoke.includes('"/D='), 'the smoke must identify the install from a fresh registration matched to the canonical identity, with no requested directory')
+assert.ok(updateHarness.includes('def canonical_identity') && updateHarness.includes('def matching_registrations') && updateHarness.includes('def resolve_installation') && updateHarness.includes('def identify_installed_copy') && updateHarness.includes('KNOWN_FOLDER_IDS'), 'the identity, registration matching, and shell-folder logic must live in the shared harness')
 assert.ok(smoke.includes('isolate_profile') && smoke.includes('smoke-appdata') && smoke.includes('stop_after_failure'), 'the smoke must run in an isolated profile and stop only after diagnostics')
 assert.ok(!smoke.includes('except Exception:\n        pass') && !smoke.includes('skip'), 'the smoke must never pass by skipping or swallowing a failure')
 
@@ -153,8 +153,8 @@ const [registryTest] = await Promise.all([read('scripts/test-windows-registry-en
 assert.ok(updateHarness.includes('import winreg') && updateHarness.includes('REGISTRY_VIEWS') && updateHarness.includes('KEY_WOW64_32KEY') && updateHarness.includes('KEY_WOW64_64KEY'), 'registry enumeration must use explicit winreg views')
 assert.ok(!updateHarness.includes('Get-ItemProperty') && !smoke.includes('Get-ItemProperty'), 'registry enumeration must not depend on PowerShell output parsing')
 assert.ok(updateHarness.includes('ERROR_NO_MORE_ITEMS') && updateHarness.includes('raise RuntimeError(f"Cannot enumerate'), 'only a genuinely absent key is tolerated; other registry errors are raised')
-assert.ok(updateHarness.includes('if registration["view"] != "current-user"'), 'the proof must require the per-user registration view')
-assert.ok(registryTest.includes('CreateKeyEx') && registryTest.includes('DeleteKey') && registryTest.includes('FIXTURE_NAME') && !registryTest.includes('print(entry'), 'the registry contract test must create and delete only its own fixtures and list no unrelated entries')
+assert.ok(updateHarness.includes('if entry["view"] != "current-user"'), 'the proof must require the per-user registration view')
+assert.ok(registryTest.includes('CreateKeyEx') && registryTest.includes('DeleteKey') && registryTest.includes('FIXTURE') && !registryTest.includes('print(entry'), 'the registry contract test must create and delete only its own fixtures and list no unrelated entries')
 assert.ok(releaseDesktop.indexOf('scripts/test-windows-registry-enumeration.py') < releaseDesktop.indexOf('scripts/windows-installer-smoke.py'), 'the registry contract must be checked before the smoke runs')
 
 console.log('Release-flow contract, token scope, default-off gate, and validation ordering are valid.')

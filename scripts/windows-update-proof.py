@@ -2,10 +2,11 @@
 
 Steps (every wait is condition-based with a fixed timeout; nothing sleeps for a guessed interval):
 
-1. Silently installs the real v1 installer into a fresh directory (NSIS /S /D=) and verifies the install from
-   official sources: the NSIS uninstall registration (DisplayName, DisplayVersion, InstallLocation), the
-   executable's ProductVersion, and its Authenticode signature against the owner-supplied publisher.
-   A missing or mismatched source fails the run.
+1. Silently installs the real v1 installer (NSIS /S /D=) and identifies the installed copy from the uninstall
+   registration created by that install. The registration must be new, in the current-user view, carry the exact
+   product name or the product name plus the version, and carry the version. Its location must agree with every
+   location the registration names, and the folder must hold exactly one application executable whose ProductVersion
+   is the version. The executable's Authenticode signature is checked against the owner-supplied publisher.
 2. Drives the app only through Windows UI Automation (pywinauto, backend "uia"). The app is started with no
    extra switches: no remote-debugging port and no new listener.
 3. Starts v1. Readiness is the app's own visible page, which the app shows only after its migrations.
@@ -13,10 +14,10 @@ Steps (every wait is condition-based with a fixed timeout; nothing sleeps for a 
    new "<app>/data/database.sqlite" must appear. The app's name is not assumed.
 4. Records a distinct row while no app process is running.
 5. Starts v1 again, uses the app's own "Download" and "Restart to update" controls, and waits for it to quit.
-6. Waits for the NSIS updater to finish, for the installed executable to report v2, and for the app to be
-   relaunched by its own updater. No process is killed to make this happen.
-7. Verifies v2 again, waits for the v2 page, then checks the v2 pre-migration backup (integrity ok and
-   containing the recorded row), the same database file, and the same row.
+6. Waits for the NSIS updater to finish and the app to be relaunched by its own updater. The v2 identification
+   requires the same registration key as v1, the v2 version, and the same signature checks. Nothing is killed.
+7. Waits for the v2 page, then checks the v2 pre-migration backup (integrity ok and containing the recorded row),
+   the same database file, and the same row.
 8. Closes the app in order: a close request to its process tree (taskkill without /F), then a wait for exit.
 
 Failures: diagnostics are captured first. They never include the database file, credentials, or row contents,
@@ -46,7 +47,7 @@ APP_DATA = Path(os.environ["APPDATA"])
 MARKER = f"UPDATE-PROOF-{os.environ.get('GITHUB_RUN_ID', 'local')}"
 # Credentials must never reach the app or the harness environment.
 SECRET_ENV_NAMES = ("GH_TOKEN", "GITHUB_TOKEN")
-TIMEOUTS = {"window": 180, "installer": 900, "update_ready": 900, "app_exit": 120}
+TIMEOUTS = {"window": 180, "installer": 900, "update_ready": 900, "app_exit": 120, "registration": 120}
 LOG_TAIL_CHARACTERS = 200_000
 REDACTIONS = [
     (re.compile(r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}"), "[REDACTED]"),
@@ -69,7 +70,7 @@ def event(evidence, name, **details):
 
 
 def product_name():
-    # NSIS registers the uninstall entry under the electron-builder productName, which is what we match.
+    # The electron-builder productName is the configured identity the installer is built with.
     config = json.loads(Path("apps/desktop/electron-builder.json").read_text(encoding="utf-8"))
     name = config.get("productName")
     if not name:
@@ -143,17 +144,20 @@ def safe_file_version(exe):
         return None
 
 
+# ---- Uninstall registrations: read explicitly from each view; values are read as text and never executed ----
+
 UNINSTALL_PATH = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
-# Each registry view is explicit, not inherited from the host. HKCU has a single view. HKLM is read in its 64-bit
-# view and in the WOW6432Node 32-bit view. The NSIS preview is per-user (perMachine=false), so only the current-user
-# view can legitimately hold its registration.
+# Each registry view is explicit. HKCU has one view. HKLM is read in its 64-bit view and in the WOW6432Node view.
+# The NSIS preview is per-user (perMachine=false), so only the current-user view can legitimately hold its registration.
 REGISTRY_VIEWS = (
     ("current-user", winreg.HKEY_CURRENT_USER, 0),
     ("machine-64", winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_64KEY),
     ("machine-32", winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_32KEY),
 )
-REGISTRY_VALUES = ("DisplayName", "DisplayVersion", "InstallLocation")
+REGISTRY_VALUES = ("DisplayName", "DisplayVersion", "InstallLocation", "DisplayIcon", "UninstallString")
 ERROR_NO_MORE_ITEMS = 259
+# "<path>.exe", optionally followed by ",<index>" (DisplayIcon) or by arguments (UninstallString). Quotes are optional.
+EXE_IN_VALUE = re.compile(r'^\s*"?(?P<path>[A-Za-z]:\\[^"]*?\.exe)"?(?:,\s*-?\d+)?(?:\s.*)?$', re.IGNORECASE)
 
 
 def read_string_value(key, name):
@@ -164,11 +168,19 @@ def read_string_value(key, name):
     return value if isinstance(value, str) else None
 
 
+def executable_path_from_value(value):
+    """Parses the executable path a registry value names. Nothing is executed; a non-matching value yields None."""
+    if not value:
+        return None
+    match = EXE_IN_VALUE.match(value)
+    return match.group("path") if match else None
+
+
 def read_uninstall_entries():
     """Every uninstall entry that has a DisplayName, in each explicit registry view.
 
     A view whose Uninstall key does not exist is genuinely absent and is skipped. Any other registry error is raised
-    with the view and the failing operation, never swallowed. Only the three values used for matching are returned.
+    with the view and the failing operation, never swallowed.
     """
     entries = []
     for view, hive, view_flag in REGISTRY_VIEWS:
@@ -195,40 +207,16 @@ def read_uninstall_entries():
                 except OSError as error:
                     raise RuntimeError(f"Cannot read the {view} uninstall entry {child_name}: winerror={getattr(error, 'winerror', None)}") from error
                 if values["DisplayName"]:
-                    entries.append({"view": view, "key": child_name, **values})
+                    entries.append({
+                        "view": view,
+                        "key": child_name,
+                        "DisplayName": values["DisplayName"],
+                        "DisplayVersion": values["DisplayVersion"],
+                        "InstallLocation": values["InstallLocation"],
+                        "DisplayIconExe": executable_path_from_value(values["DisplayIcon"]),
+                        "UninstallerExe": executable_path_from_value(values["UninstallString"]),
+                    })
     return entries
-
-
-def uninstall_entries():
-    return read_uninstall_entries()
-
-
-def installed_registrations():
-    """Registrations whose DisplayName is exactly the product name, in any view. Callers require exactly one."""
-    return [entry for entry in read_uninstall_entries() if entry["DisplayName"] == PRODUCT]
-
-
-# ---- Identity of the built preview, derived from the effective configuration, never assumed ----
-
-def expected_identity():
-    """What the build should register under: the electron-builder productName and the package name, and the package version.
-
-    NSIS takes the DisplayName from the configuration; the artifact file name comes from the package name. Both are
-    read here so the match is exact against what was configured, and no other name is accepted.
-    """
-    config = json.loads(Path("apps/desktop/electron-builder.json").read_text(encoding="utf-8"))
-    package = json.loads(Path("apps/desktop/package.json").read_text(encoding="utf-8"))
-    product = config.get("productName")
-    name = package.get("name")
-    version = package.get("version")
-    if not product or not name or not version:
-        raise RuntimeError("The effective configuration must name productName, the package name, and a version")
-    return {
-        "product_name": product,
-        "package_name": name,
-        "version": version,
-        "display_names": sorted({product, name}),
-    }
 
 
 def uninstall_snapshot():
@@ -237,19 +225,51 @@ def uninstall_snapshot():
 
 
 def registration_summary(entry):
-    # Sanitized: no uninstall command line, no values beyond the three matched fields and the key identity.
-    return {key: entry.get(key) for key in ("view", "key", "DisplayName", "DisplayVersion", "InstallLocation")}
+    # Sanitized: values the installer wrote (names, versions, locations, parsed executable paths). No command lines.
+    keys = ("view", "key", "DisplayName", "DisplayVersion", "InstallLocation", "DisplayIconExe", "UninstallerExe")
+    return {key: entry.get(key) for key in keys}
 
 
-def new_registrations(before, identity):
-    """Registrations that did not exist in the snapshot and carry an expected display name and the built version."""
-    created = [entry for key, entry in uninstall_snapshot().items() if key not in before]
-    return [entry for entry in created
-            if entry["DisplayName"] in identity["display_names"] and entry["DisplayVersion"] == identity["version"]] or None
+def product_related_summary(entries):
+    # Only entries that carry the product name; everything else is counted, never listed.
+    related = [registration_summary(e) for e in entries
+               if e["DisplayName"] == PRODUCT or e["DisplayName"].startswith(PRODUCT + " ")]
+    return {"total_entries": len(entries), "unrelated_entries_not_listed": len(entries) - len(related), "related": related}
 
 
 def new_entries_since(before):
     return [registration_summary(entry) for key, entry in uninstall_snapshot().items() if key not in before]
+
+
+def canonical_identity(version):
+    """The only names the built preview may register under: the exact productName, or productName, one space, and the version."""
+    return {
+        "product_name": PRODUCT,
+        "version": version,
+        "display_names": [PRODUCT, f"{PRODUCT} {version}"],
+    }
+
+
+def matching_registrations(entries, identity):
+    """Entries whose DisplayName is exactly canonical, and whose DisplayVersion is the version. Views are not filtered here."""
+    return [entry for entry in entries
+            if entry["DisplayName"] in identity["display_names"] and entry["DisplayVersion"] == identity["version"]]
+
+
+def normalized_folder(path):
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def trusted_locations(entry):
+    """The folders the registration itself names, each taken from a value the installer wrote. Read only."""
+    locations = []
+    if entry.get("InstallLocation"):
+        locations.append(("InstallLocation", Path(entry["InstallLocation"])))
+    if entry.get("DisplayIconExe"):
+        locations.append(("DisplayIcon", Path(entry["DisplayIconExe"]).parent))
+    if entry.get("UninstallerExe"):
+        locations.append(("UninstallString", Path(entry["UninstallerExe"]).parent))
+    return locations
 
 
 class _GUID(ctypes.Structure):
@@ -295,34 +315,70 @@ def installer_processes(stem, programs_root):
     return ps_json(command)
 
 
-def verify_new_installation(matches, identity, expected_location, evidence):
-    """Any ambiguity or missing source fails. Returns the single installed executable."""
-    if len(matches) != 1:
-        raise RuntimeError(f"Expected exactly one new registration for {identity['display_names']} at {identity['version']}, found {len(matches)}")
-    entry = matches[0]
+def resolve_installation(matching, identity, expected_folder, evidence, required_key=None):
+    """Identifies the installed copy. Every source must agree; any ambiguity or missing source fails. Returns the executable."""
+    if required_key is not None:
+        matching = [entry for entry in matching if entry["key"] == required_key]
+    if len(matching) != 1:
+        raise RuntimeError(f"Expected exactly one matching registration for {identity['display_names']} at {identity['version']}, found {len(matching)}")
+    entry = matching[0]
     if entry["view"] != "current-user":
-        raise RuntimeError(f"The per-user preview registration appeared in the {entry['view']} view")
-    location_text = str(entry.get("InstallLocation") or "").strip()
-    if not location_text:
-        raise RuntimeError("The new registration has no InstallLocation, so the installed copy cannot be identified")
-    location = Path(location_text)
-    if not location.is_dir():
-        raise RuntimeError(f"The registered InstallLocation {location_text!r} is not an existing directory")
-    if expected_location is not None and str(location).rstrip("\\").lower() != str(expected_location).rstrip("\\").lower():
-        raise RuntimeError(f"The registered InstallLocation {location_text!r} is not the expected location")
-    executables = [path for path in location.glob("*.exe") if not path.name.lower().startswith("uninstall")]
+        raise RuntimeError(f"The per-user registration appeared in the {entry['view']} view")
+    sources = trusted_locations(entry)
+    if not sources:
+        raise RuntimeError("The registration names no trusted location (InstallLocation, DisplayIcon, UninstallString)")
+    expected = normalized_folder(expected_folder)
+    for source, folder in sources:
+        if normalized_folder(folder) != expected:
+            raise RuntimeError(f"The registration's {source} points outside the expected folder")
+    folder = Path(expected_folder)
+    if not folder.is_dir():
+        raise RuntimeError(f"The expected install folder {folder} does not exist")
+    executables = [path for path in folder.glob("*.exe") if not path.name.lower().startswith("uninstall")]
     if len(executables) != 1:
-        raise RuntimeError(f"Expected one application executable in the registered location, found {len(executables)}")
-    product_version = safe_file_version(executables[0])
+        raise RuntimeError(f"Expected one application executable in the expected folder, found {len(executables)}")
+    exe = executables[0]
+    if entry.get("DisplayIconExe") and Path(entry["DisplayIconExe"]).name.lower() != exe.name.lower():
+        raise RuntimeError("The registration's DisplayIcon does not name the installed application executable")
+    if entry.get("UninstallerExe") and not Path(entry["UninstallerExe"]).name.lower().startswith("uninstall"):
+        raise RuntimeError("The registration's UninstallString does not name an uninstaller")
+    product_version = safe_file_version(exe)
     if product_version != identity["version"]:
         raise RuntimeError(f"Executable ProductVersion {product_version!r} is not {identity['version']}")
     evidence["identified_installation"] = {
         "registration": registration_summary(entry),
-        "executable_name": executables[0].name,
+        "sources_agreeing": [source for source, _folder in sources],
+        "executable_name": exe.name,
         "product_version": product_version,
-        "signature_checked": False,
     }
-    return executables[0]
+    return exe
+
+
+def identify_installed_copy(identity, expected_folder, evidence, label, before=None, required_key=None, publisher=None):
+    """Waits for the registration, then resolves the installed copy.
+
+    before: a snapshot taken before the install. When given, only a registration created since then is accepted (fresh).
+    required_key: the key the copy must keep (the update case). publisher: when given, the Authenticode signature is
+    verified against it and must be valid; when None, the copy is recorded as not signature-checked.
+    """
+    def registrations():
+        entries = read_uninstall_entries()
+        if before is not None:
+            entries = [entry for entry in entries if (entry["view"], entry["key"]) not in before]
+        return matching_registrations(entries, identity) or None
+
+    matches = wait_for(registrations, TIMEOUTS["registration"],
+                       f"a registration named {identity['display_names']} at version {identity['version']}")
+    exe = resolve_installation(matches, identity, expected_folder, evidence, required_key)
+    if publisher is None:
+        evidence["identified_installation"]["signature_checked"] = False
+    else:
+        signature = verify_signature(exe, publisher)
+        evidence["identified_installation"]["signature_checked"] = True
+        evidence["identified_installation"]["signature_status"] = signature["Status"]
+        evidence["identified_installation"]["signer_subject"] = signature["Subject"]
+    evidence[label] = dict(evidence["identified_installation"])
+    return exe
 
 
 def verify_signature(exe, publisher):
@@ -342,32 +398,6 @@ def app_exe():
     if len(candidates) != 1:
         raise RuntimeError(f"Expected one application executable in the install directory, found {len(candidates)}")
     return candidates[0]
-
-
-def verify_installed(exe, version, publisher, evidence, label):
-    """Checks the installed copy against official sources; any unverifiable source fails explicitly."""
-    registrations = installed_registrations()
-    if len(registrations) != 1:
-        raise RuntimeError(f"{label}: expected one NSIS uninstall registration for {PRODUCT}, found {len(registrations)}")
-    registration = registrations[0]
-    if registration["view"] != "current-user":
-        raise RuntimeError(f"{label}: the per-user NSIS registration was found in the {registration['view']} view")
-    location = str(registration.get("InstallLocation") or "").rstrip("\\").lower()
-    if location != str(INSTALL_DIR).rstrip("\\").lower():
-        raise RuntimeError(f"{label}: registered InstallLocation {location!r} is not the proof install directory")
-    if registration.get("DisplayVersion") != version:
-        raise RuntimeError(f"{label}: registered DisplayVersion {registration.get('DisplayVersion')!r} is not {version}")
-    product_version = safe_file_version(exe)
-    if product_version != version:
-        raise RuntimeError(f"{label}: executable ProductVersion {product_version!r} is not {version}")
-    signature = verify_signature(exe, publisher)
-    evidence[label] = {
-        "registered_install_location": registration.get("InstallLocation"),
-        "registered_display_version": registration.get("DisplayVersion"),
-        "product_version": product_version,
-        "signature_status": signature["Status"],
-        "signer_subject": signature["Subject"],
-    }
 
 
 def install(installer):
@@ -504,9 +534,9 @@ def top_level_windows():
 def database_summary(evidence):
     # Read-only counts and integrity only. Row contents are never copied out of the database.
     if "database" not in evidence:
-        return "skipped: the app database was never located"
+        return "not run: the app database was never located"
     if app_processes():
-        return "skipped: the app is still running and holds the database"
+        return "not run: the app is still running and holds the database"
     connection = sqlite3.connect(f"{Path(evidence['database']).as_uri()}?mode=ro", uri=True)
     try:
         tables = [row[0] for row in connection.execute(
@@ -566,7 +596,7 @@ def collect_diagnostics(evidence):
     notes = {}
     capture(notes, "app_processes", lambda: [{"id": p["Id"], "name": p["ProcessName"]} for p in app_processes()])
     capture(notes, "top_level_windows", top_level_windows)
-    capture(notes, "registrations", installed_registrations)
+    capture(notes, "product_registrations", lambda: product_related_summary(read_uninstall_entries()))
     capture(notes, "install_dir_entries", lambda: sorted(p.name for p in INSTALL_DIR.iterdir()) if INSTALL_DIR.exists() else "missing")
     capture(notes, "installed_product_version", lambda: safe_file_version(app_exe()))
     capture(notes, "app_data_entries", app_data_entries)
@@ -593,10 +623,14 @@ def run_proof(evidence):
     expected_v2_text = os.environ["EXPECTED_V2_TEXT"]
     installer_v2 = Path(os.environ["V2_INSTALLER"])
 
+    identity_v1 = canonical_identity(v1_version)
+    identity_v2 = canonical_identity(v2_version)
+    before_v1 = uninstall_snapshot()
     install(Path(os.environ["V1_INSTALLER"]))
     event(evidence, f"installed v{v1_version} silently")
-    exe = app_exe()
-    verify_installed(exe, v1_version, publisher, evidence, "installed_v1")
+    exe = identify_installed_copy(identity_v1, INSTALL_DIR, evidence, "installed_v1",
+                                  before=before_v1, publisher=publisher)
+    v1_key = evidence["installed_v1"]["registration"]["key"]
 
     # 1. First launch: the app creates its own database through its own migrations.
     databases_before = app_databases()
@@ -629,7 +663,8 @@ def run_proof(evidence):
 
     # 4. The updater installs v2 and relaunches the app. Nothing is killed; the relaunch is observed.
     wait_for_relaunched_update(exe, installer_v2.stem, v2_version, evidence)
-    verify_installed(exe, v2_version, publisher, evidence, "installed_v2")
+    identify_installed_copy(identity_v2, INSTALL_DIR, evidence, "installed_v2",
+                            before=None, required_key=v1_key, publisher=publisher)
 
     # 5. The relaunched v2 must show its own page (after its migrations) and use the same database.
     wait_for_text(expected_v2_text, TIMEOUTS["window"], "the v2 page with its visible text")

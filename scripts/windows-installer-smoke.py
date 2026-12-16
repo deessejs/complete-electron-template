@@ -5,15 +5,16 @@ It is not a signing check, not an update proof, and not a data-preservation proo
 It installs the NSIS preview artifact the job just built, starts the app exactly as a user would (no debugging
 switch, no listener, no product hook), and drives it only through Windows UI Automation. Steps:
 
-1. Derives the expected identity from the effective configuration (electron-builder productName, the package name,
-   and the package version). Nothing is assumed about which name NSIS writes.
+1. Derives the expected identity from the effective configuration: the electron-builder productName and the
+   version in apps/desktop/package.json. Nothing is assumed about which name NSIS writes.
 2. Requires a clean runner: no uninstall registration with an expected name exists before the install.
-3. Snapshots every uninstall entry (both explicit views), the real shell folders, and the installer's file name.
+3. Snapshots every uninstall entry (all explicit registry views) and the real shell folders.
 4. Runs the installer silently with /S only and records its exit code. It waits, bounded, for the installer's own
    processes and any process running from the per-user Programs folder to finish.
-5. Identifies the installation only from registrations that did not exist in the snapshot, carry an expected name,
-   and carry the built version. Exactly one must exist. Its location must be a directory holding exactly one
-   application executable whose ProductVersion is the built version. Anything else fails; no loose name fallback.
+5. Identifies the installation through the shared harness: a registration that did not exist in the snapshot, named
+   exactly as the product or the product plus the version, carrying the built version, whose recorded locations
+   agree with the expected per-user folder. That folder must hold exactly one application executable whose
+   ProductVersion is the built version. Anything else fails; there is no loose name fallback.
 6. Starts the app with no extra arguments. UI Automation must see a control named "Settings" (no silent fallback).
 7. Discovers the database by diffing the isolated app-data folder across the first launch. Closes in order, writes a
    sentinel row while no app runs, relaunches, waits for "Settings", closes in order, and checks the sentinel row.
@@ -34,11 +35,18 @@ _spec.loader.exec_module(proof)
 
 RUNNER_TEMP = Path(os.environ["RUNNER_TEMP"])
 SETTINGS_NAME = "Settings"
-REGISTRATION_TIMEOUT = 120
+
+
+def package_version():
+    package = json.loads(Path("apps/desktop/package.json").read_text(encoding="utf-8"))
+    version = package.get("version")
+    if not version:
+        raise RuntimeError("apps/desktop/package.json must declare a version")
+    return version
 
 
 def isolate_profile():
-    # Fresh roaming and local app data for the app. The installer's own default location is reported, not assumed.
+    # Fresh roaming and local app data for the app. The installer's own shell folder is reported, not assumed.
     appdata = RUNNER_TEMP / "smoke-appdata"
     localappdata = RUNNER_TEMP / "smoke-localappdata"
     appdata.mkdir(parents=True, exist_ok=True)
@@ -54,6 +62,7 @@ def install_preview(installer, identity, evidence, state):
     evidence["known_folders"] = roots
     evidence["environment_local_appdata"] = os.environ.get("LOCALAPPDATA")
     programs_root = Path(roots["local_appdata"]) / "Programs"
+    expected_folder = programs_root / proof.PRODUCT
 
     before = proof.uninstall_snapshot()
     state["before"] = before
@@ -62,7 +71,8 @@ def install_preview(installer, identity, evidence, state):
     dirs_before = {name: set(proof.directory_names(path)) for name, path in roots.items()}
 
     started = proof.now()
-    completed = subprocess.run([str(installer), "/S"], timeout=proof.TIMEOUTS["installer"], env=proof.clean_env(), check=False)
+    completed = subprocess.run([str(installer), "/S"], timeout=proof.TIMEOUTS["installer"],
+                               env=proof.clean_env(), check=False)
     evidence["installer"] = {
         "file": installer.name,
         "arguments": ["/S"],
@@ -93,15 +103,12 @@ def install_preview(installer, identity, evidence, state):
     evidence["new_directories"] = {name: sorted(dirs_after[name] - dirs_before[name]) for name in roots}
 
     try:
-        matches = proof.wait_for(
-            lambda: proof.new_registrations(before, identity),
-            REGISTRATION_TIMEOUT,
-            f"a new registration named {identity['display_names']} at version {identity['version']}",
-        )
+        exe = proof.identify_installed_copy(identity, expected_folder, evidence, "identified",
+                                            before=before, publisher=None)
     except RuntimeError as error:
-        raise RuntimeError(f"{error}; new uninstall entries since the snapshot: {json.dumps(proof.new_entries_since(before), default=str)}") from error
+        listing = json.dumps(proof.new_entries_since(before), default=str)
+        raise RuntimeError(f"{error}; new uninstall entries since the snapshot: {listing}") from error
 
-    exe = proof.verify_new_installation(matches, identity, None, evidence)
     proof.INSTALL_DIR = exe.parent
     proof.event(evidence, "identified exactly one new registration for the built version",
                 location=str(exe.parent), executable=exe.name)
@@ -158,14 +165,14 @@ def main():
     if len(installers) != 1:
         raise RuntimeError(f"Expected one preview installer in apps/desktop/release, found {len(installers)}")
     installer = installers[0]
-    identity = proof.expected_identity()
+    identity = proof.canonical_identity(package_version())
     isolate_profile()
     evidence = {
         "status": "failed",
         "started_at": proof.now(),
         "installer": installer.name,
         "installer_sha256": proof.sha256(installer),
-        "identity_derived_from": ["apps/desktop/electron-builder.json productName", "apps/desktop/package.json name and version"],
+        "identity_derived_from": ["apps/desktop/electron-builder.json productName", "apps/desktop/package.json version"],
         "identity": identity,
         "isolated_profile": True,
         "credentials_in_app_environment": False,
