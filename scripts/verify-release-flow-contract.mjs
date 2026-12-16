@@ -12,10 +12,11 @@ const [publisher, releaseWorkflow, versionWorkflow, stage, validate, behaviorWor
   read('.github/workflows/release-flow-behavior.yml'),
   read('scripts/check-generated-defaults.mjs')
 ])
-const [templateRelease, updateProof, updateTarget] = await Promise.all([
+const [templateRelease, updateProof, updateTarget, updateHarness] = await Promise.all([
   read('.github/workflows/template-windows-release.yml'),
   read('.github/workflows/template-windows-update-proof.yml'),
-  read('apps/desktop/src/main/update-target.ts')
+  read('apps/desktop/src/main/update-target.ts'),
+  read('scripts/windows-update-proof.py')
 ])
 
 // Token and secret scope: the signing job reads secrets but never holds a write token; the staging job holds the write token but never reads secrets.
@@ -88,5 +89,14 @@ assert.ok(updateProof.includes('python scripts/windows-update-proof.py') && upda
 
 // Updates stay disabled in committed code; only the opt-in overlay enables them.
 assert.ok(updateTarget.includes('enabled: false') && updateTarget.includes("owner: ''") && updateTarget.includes("repo: ''"), 'committed update target must default to disabled')
+
+// Proof credentials: none in the workflow; the public download needs no token and the harness strips any credential from the app environment.
+assert.ok(!updateProof.includes('GH_TOKEN') && !updateProof.includes('github.token') && !updateProof.includes('secrets.'), 'update proof must not expose any credential')
+assert.ok(updateProof.includes('https://api.github.com/repos/') && updateProof.includes('-Headers $headers') && !updateProof.includes('gh release download'), 'update proof must download published assets unauthenticated')
+assert.ok(updateHarness.includes('SECRET_ENV_NAMES = ("GH_TOKEN", "GITHUB_TOKEN")') && updateHarness.includes('def clean_env'), 'harness must strip credentials from the app environment')
+
+// Proof determinism: no fixed sleep decides relaunch handling; waits are condition-based with timeouts.
+assert.ok(!updateHarness.includes('time.sleep(30)') && !updateHarness.includes('relaunched copies to sleep'), 'relaunch handling must not depend on a fixed sleep')
+assert.ok(updateHarness.includes('def wait_for_update_applied') && updateHarness.includes('def verify_installed') && updateHarness.includes('def pre_migration_backup'), 'harness must verify installed sources, applied update, and the v2 backup')
 
 console.log('Release-flow contract, token scope, default-off gate, and validation ordering are valid.')

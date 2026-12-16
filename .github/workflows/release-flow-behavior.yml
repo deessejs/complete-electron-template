@@ -19,5 +19,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.16
+      - name: Compile the Windows update proof harness
+        run: |
+          python3 -c "import ast,sys; ast.parse(open('scripts/windows-update-proof.py', encoding='utf-8').read(), 'scripts/windows-update-proof.py')"
       - name: Run mocked GitHub API and git fixture release scenarios
         run: node scripts/test-release-flow.mjs

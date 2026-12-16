@@ -38,7 +38,6 @@ jobs:
     permissions:
       contents: read
     env:
-      GH_TOKEN: ${{ github.token }}
       V1_TAG: ${{ inputs.v1_tag }}
       V2_TAG: ${{ inputs.v2_tag }}
       EXPECTED_V2_TEXT: ${{ inputs.expected_v2_text }}
@@ -59,19 +58,31 @@ jobs:
           [[ "$V1_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$V2_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$V1_TAG" != "$V2_TAG" ]]
           [[ -n "$WINDOWS_PUBLISHER_NAME" ]]
-      - name: Download the published installers for both tags
+      - name: Download the published installers for both tags (public, unauthenticated)
+        # The repository is public and the releases are published, so no credential is used or needed.
+        # Each asset must match the size and SHA-256 digest that GitHub reports for it.
         shell: pwsh
         run: |
-          $v1Dir = Join-Path $env:RUNNER_TEMP 'v1'
-          $v2Dir = Join-Path $env:RUNNER_TEMP 'v2'
-          New-Item -ItemType Directory -Force -Path $v1Dir, $v2Dir | Out-Null
-          gh release download $env:V1_TAG --repo $env:GITHUB_REPOSITORY --pattern '*.exe' --dir $v1Dir
-          gh release download $env:V2_TAG --repo $env:GITHUB_REPOSITORY --pattern '*.exe' --dir $v2Dir
-          $v1 = @(Get-ChildItem -LiteralPath $v1Dir -Filter '*.exe')
-          $v2 = @(Get-ChildItem -LiteralPath $v2Dir -Filter '*.exe')
-          if ($v1.Count -ne 1 -or $v2.Count -ne 1) { throw 'Expected exactly one installer per published tag.' }
-          Add-Content -Path $env:GITHUB_ENV -Value "V1_INSTALLER=$($v1[0].FullName)"
-          Add-Content -Path $env:GITHUB_ENV -Value "V2_INSTALLER=$($v2[0].FullName)"
+          $headers = @{ Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          function Get-PublishedInstaller([string]$Tag, [string]$Directory) {
+            $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/$Tag" -Headers $headers
+            if ($release.draft -or $release.prerelease) { throw "$Tag is not a published stable release." }
+            $assets = @($release.assets | Where-Object { $_.name -like '*.exe' })
+            if ($assets.Count -ne 1) { throw "Expected exactly one installer asset for $Tag." }
+            if (-not $assets[0].digest -or -not $assets[0].digest.StartsWith('sha256:')) { throw "GitHub reported no SHA-256 digest for $Tag." }
+            New-Item -ItemType Directory -Force -Path $Directory | Out-Null
+            $target = Join-Path $Directory $assets[0].name
+            Invoke-WebRequest -Uri $assets[0].browser_download_url -OutFile $target
+            $file = Get-Item -LiteralPath $target
+            if ($file.Length -ne [int64]$assets[0].size) { throw "Downloaded $($assets[0].name) has an unexpected size." }
+            $digest = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ("sha256:$digest" -ne $assets[0].digest) { throw "Downloaded $($assets[0].name) does not match its published digest." }
+            return $target
+          }
+          $v1 = Get-PublishedInstaller $env:V1_TAG (Join-Path $env:RUNNER_TEMP 'v1')
+          $v2 = Get-PublishedInstaller $env:V2_TAG (Join-Path $env:RUNNER_TEMP 'v2')
+          Add-Content -Path $env:GITHUB_ENV -Value "V1_INSTALLER=$v1"
+          Add-Content -Path $env:GITHUB_ENV -Value "V2_INSTALLER=$v2"
       - name: Verify both published installers are signed by the expected publisher
         shell: pwsh
         run: |

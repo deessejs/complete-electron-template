@@ -73,11 +73,35 @@ If no isolated fixture repository and authorized fixture release are available, 
 
 ## Template proof path (manual, owner-gated)
 
-This repository's own two releases use a separate, manually dispatched path, `.github/workflows/template-windows-release.yml`. It is scoped to `deessejs/complete-electron-template` and `main`, is off unless the repository variable `WINDOWS_TEMPLATE_RELEASE_ENABLED` is `true`, and waits for `windows-release` approval in both jobs. The generic publish workflow still excludes the template and never sets `DESKTOP_RELEASE_TEMPLATE_OPT_IN`. The overlay `scripts/apply-template-release-overlay.mjs` supplies the template's repository, publish target, and updater target only inside that run. It refuses to run unless `WINDOWS_PUBLISHER_NAME` holds the owner-supplied signer name; nothing in the repository supplies or guesses that identity.
+This repository's own releases use a separate, manually dispatched path, `.github/workflows/template-windows-release.yml`. It is scoped to `deessejs/complete-electron-template` and `main`, is off unless the repository variable `WINDOWS_TEMPLATE_RELEASE_ENABLED` is `true`, and waits for `windows-release` approval in both jobs. The generic publish workflow still excludes the template and never sets `DESKTOP_RELEASE_TEMPLATE_OPT_IN`. The overlay `scripts/apply-template-release-overlay.mjs` supplies the template's repository, publish target, and updater target only inside that run. It refuses to run unless `WINDOWS_PUBLISHER_NAME` holds the owner-supplied signer name; nothing in the repository supplies or guesses that identity.
 
-The update proof, `.github/workflows/template-windows-update-proof.yml`, is also manual and off unless `WINDOWS_UPDATE_PROOF_ENABLED` is `true`. It downloads the two published installers, verifies both signatures against the signer name, installs v1 silently, records a row in the app's own SQLite database, uses the app's existing update controls to apply v2, then checks the installed version, the visible v2 text, and that the same row survives. It holds read-only scope and no secrets. Nothing here is signed or published until the owner supplies the Authenticode certificate secrets and reviewers for `windows-release`.
+### Version sequence for the template (no automatic version PR)
 
-Committed code keeps updates disabled: `apps/desktop/src/main/update-target.ts` defaults to `enabled: false`, and only the opt-in overlay enables it.
+`version-desktop.yml` excludes the template repository, so Changesets never opens a version PR here. Each template release therefore needs two merges to `main` made by the owner, then one dispatch:
+
+1. Merge a feature PR that adds a `.changeset/<name>.md` with `"desktop": patch` and a short summary.
+2. On a branch from `main`, run the repository's version script (`pnpm version-packages`, which is `changeset version`). This updates `apps/desktop/package.json` and `apps/desktop/CHANGELOG.md`, and deletes the consumed changeset. `scripts/validate-release-commit.mjs` accepts only that shape: those files, `.changeset/*.md`, and `packages/*/package.json|CHANGELOG.md`, with a version strictly greater than the parent. Merge that PR as a merge commit so the validator's first parent is the previous `main`.
+3. Dispatch `template-windows-release.yml` on `main` with no `source_run_id`. Approve the `windows-release` environment for the signing job and again for the staging job. The workflow builds, signs, stages a draft at the version commit, and publishes it.
+
+Planned versions: the package is already `0.1.0` on `main`, and the validator requires a strictly greater version, so the first template release is **v0.1.1** and the second is **v0.1.2**, which carries the visible change. Tag `v0.1.0` is never used. Tags `v0.0.1`–`v0.0.8` are untouched. The v0.1.2 changeset and version commit come after the visible change PR merges.
+
+### Update proof
+
+`.github/workflows/template-windows-update-proof.yml` is manual and off unless `WINDOWS_UPDATE_PROOF_ENABLED` is `true`. It holds read-only scope, uses no credentials, and downloads the two published installers through public, unauthenticated GitHub APIs. It checks each asset's size and SHA-256 digest against what GitHub reports, verifies both Authenticode signatures against the signer name, and runs `scripts/windows-update-proof.py`. The harness:
+
+- Installs v1 silently into a clean directory, then verifies the install from the NSIS uninstall registration (`DisplayName`, `DisplayVersion`, `InstallLocation`), the installed executable's signature and `ProductVersion`. Any missing source fails the run.
+- Seeds a distinct row in the app's own SQLite database while no app process runs.
+- Uses the app's existing "Download" and "Restart to update" controls so the app's own updater applies v2.
+- Waits for the installer to finish and the installed version to become v2, then stops only the relaunched copies by process id.
+- Verifies v2 again (registry, signature, version), checks the visible v2 text, confirms the pre-migration backup written by v2 contains the recorded row, and confirms the same row survives in the same database file.
+
+Only one app process may run at a time, and every launch asserts that the debugging port is free. Failures write diagnostics and the evidence file before exiting non-zero.
+
+### Open decisions (not implemented here)
+
+- **Remote debugging in shipped builds.** The proof uses Chromium's `--remote-debugging-port` switch, which the packaged app accepts from the command line. Any local user of an installed build can attach to that port and drive the renderer. Disabling it cannot be done from inside the app after startup, because Chromium reads switches before JavaScript runs. A real guard needs a launch-time decision: for example, a build-time setting that removes the switch in production builds while the proof uses an explicitly identified test build. That is a product and security decision for the owner.
+- **Interactive NSIS update.** The app calls `quitAndInstall(false, true)`, which runs the installer with its UI. The one-click installer normally needs no input, but the proof cannot confirm a visible installer on a hosted runner. It fails on timeout rather than hanging silently. Keep the production UX unchanged unless the owner decides otherwise.
+- **Follow-up coverage.** Later, offline, and interrupted-download paths are not proven yet.
 
 ## References
 
