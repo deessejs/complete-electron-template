@@ -430,10 +430,28 @@ def clean_env():
     return {key: value for key, value in os.environ.items() if key not in SECRET_ENV_NAMES}
 
 
+STDIO_LOGS = []
+
+
 def launch(exe):
     assert_no_app_running("a launch")
-    # No debugging switch and no listener: the app starts exactly as an installed user starts it.
-    return subprocess.Popen([str(exe)], env=clean_env())
+    # No debugging switch and no listener: the app starts exactly as an installed user starts it. Its console output
+    # goes to a diagnostic file (not a product hook) so a stalled quit can be seen in the job log.
+    DIAG_DIR.mkdir(parents=True, exist_ok=True)
+    handle = open(DIAG_DIR / f"app-stdio-{len(STDIO_LOGS) + 1}.log", "ab")
+    STDIO_LOGS.append(handle)
+    return subprocess.Popen([str(exe)], env=clean_env(), stdout=handle, stderr=subprocess.STDOUT)
+
+
+def stdio_tail(lines=40, characters=3000):
+    """The last lines of the app's console output, sanitized. Used only for failure observation."""
+    tails = []
+    for handle in STDIO_LOGS:
+        path = Path(handle.name)
+        if path.exists():
+            text = path.read_bytes()[-20000:].decode("utf-8", errors="replace")
+            tails.append(sanitize("\n".join(text.splitlines()[-lines:]))[-characters:])
+    return "\n---\n".join(tails) if tails else "no app output captured"
 
 
 def app_window():
@@ -486,21 +504,22 @@ def close_app_in_order(evidence, label):
     if window is None:
         raise RuntimeError(f"{label}: no app window was found to close in order")
     pid = window.process_id()
+    windows_before = top_level_windows()
     result = subprocess.run(["taskkill", "/PID", str(pid), "/T"], capture_output=True, text=True, check=False)
     output = normalize(sanitize(f"{result.stdout} {result.stderr}"))[:300]
     event(evidence, f"{label}: close requested", pid=pid, taskkill_exit_code=result.returncode, taskkill_output=output)
     try:
         wait_for(lambda: when(not app_processes()), TIMEOUTS["app_exit"], f"{label}: the app to exit after a close request")
     except RuntimeError as error:
-        # Observation only: what is still running and what windows remain, so the next run shows the cause.
+        # Observation only: what is still running, which windows existed before and after, and the app's own output.
         still = [{"id": p["Id"], "name": p["ProcessName"]} for p in app_processes()]
-        windows = []
         try:
-            windows = top_level_windows()
+            windows_after = top_level_windows()
         except Exception as window_error:
-            windows = f"unavailable: {type(window_error).__name__}"
-        raise RuntimeError(f"{error}; taskkill exit {result.returncode} ({output!r}); "
-                           f"still running: {still}; top-level windows: {windows}") from error
+            windows_after = f"unavailable: {type(window_error).__name__}"
+        raise RuntimeError(f"{error}; taskkill exit {result.returncode} ({output!r}); still running: {still}; "
+                           f"windows before close: {windows_before}; windows after: {windows_after}; "
+                           f"app output tail: {stdio_tail()!r}") from error
     event(evidence, f"{label}: app exited")
 
 
