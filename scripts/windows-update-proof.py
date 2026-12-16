@@ -505,13 +505,18 @@ def close_app_in_order(evidence, label):
         raise RuntimeError(f"{label}: no app window was found to close in order")
     hung_before = window_hung(window)
     windows_before = top_level_windows()
-    # A user closes the window with its own Close caption control, found through UI Automation. A close request sent
-    # to the process (taskkill without /F) was observed not to close this window, so it is no longer used here.
+    # A user closes the window: its native Close caption control if UI Automation exposes one, otherwise Alt+F4 sent to
+    # the app window after it is focused. A close request sent to the process (taskkill without /F) was observed not to
+    # close this window, and the window exposes no Close control here, so neither forced stop nor process signal is used.
     buttons = window.descendants(control_type="Button", title="Close")
-    if not buttons:
-        raise RuntimeError(f"{label}: the app window exposes no Close control; hung: {hung_before}; windows: {windows_before}")
-    buttons[0].click_input()
-    event(evidence, f"{label}: close control activated", windows_before=len(windows_before), hung_before=hung_before)
+    if buttons:
+        method = "close control"
+        buttons[0].click_input()
+    else:
+        method = "alt-f4 on the focused app window"
+        window.set_focus()
+        window.type_keys("%{F4}", set_foreground=True)
+    event(evidence, f"{label}: close requested", method=method, windows_before=len(windows_before), hung_before=hung_before)
     try:
         wait_for(lambda: when(not app_processes()), TIMEOUTS["app_exit"], f"{label}: the app to exit after its Close control")
     except RuntimeError as error:
