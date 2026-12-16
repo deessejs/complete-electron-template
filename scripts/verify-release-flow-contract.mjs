@@ -12,6 +12,11 @@ const [publisher, releaseWorkflow, versionWorkflow, stage, validate, behaviorWor
   read('.github/workflows/release-flow-behavior.yml'),
   read('scripts/check-generated-defaults.mjs')
 ])
+const [templateRelease, updateProof, updateTarget] = await Promise.all([
+  read('.github/workflows/template-windows-release.yml'),
+  read('.github/workflows/template-windows-update-proof.yml'),
+  read('apps/desktop/src/main/update-target.ts')
+])
 
 // Token and secret scope: the signing job reads secrets but never holds a write token; the staging job holds the write token but never reads secrets.
 const topLevelPermissions = releaseWorkflow.slice(0, releaseWorkflow.indexOf('\nconcurrency:'))
@@ -60,5 +65,28 @@ assert.ok(!versionWorkflow.includes('publish:') && versionWorkflow.includes('sta
 assert.ok(behaviorWorkflow.includes('node scripts/test-release-flow.mjs') && !behaviorWorkflow.includes('secrets.'), 'behavior tests must run without secrets')
 
 assert.ok(defaults.includes('const updatesEnabled = false') || defaults.includes('unconfigured'), 'generated-project defaults must remain disabled')
+
+// The generic publish path keeps the template hard block and never sets the template opt-in.
+assert.ok(!publishWorkflow.includes('DESKTOP_RELEASE_TEMPLATE_OPT_IN'), 'the generic publish workflow must never set the template opt-in')
+
+// Template release: manual only, template-only, default-off, environment-gated, opt-in overlay before validation.
+const templateBuild = templateRelease.slice(templateRelease.indexOf('  build-signed-windows:'), templateRelease.indexOf('  stage-release:'))
+const templateStage = templateRelease.slice(templateRelease.indexOf('  stage-release:'))
+assert.ok(templateRelease.includes('on:\n  workflow_dispatch:') && !/\n  push:/.test(templateRelease), 'template release must be manual only')
+assert.equal(templateRelease.split("vars.WINDOWS_TEMPLATE_RELEASE_ENABLED == 'true'").length - 1, 2, 'both template jobs must require the separate opt-in variable')
+assert.equal(templateRelease.split('environment: windows-release').length - 1, 2, 'both template jobs must wait for windows-release protection')
+assert.ok(templateRelease.includes("github.repository == 'deessejs/complete-electron-template'") && templateRelease.includes("github.ref == 'refs/heads/main'"), 'template release must be scoped to the template repository and main')
+assert.ok(templateBuild.indexOf('apply-template-release-overlay.mjs') < templateBuild.indexOf('validate-release-commit.mjs'), 'the template overlay must precede validation')
+assert.ok(!templateStage.includes('WINDOWS_CERTIFICATE'), 'the template staging job must not receive signing secrets')
+assert.ok(!templateBuild.includes('GH_TOKEN') && !templateBuild.includes('GITHUB_TOKEN'), 'the template signing job must not receive a GitHub token')
+
+// Update proof: manual, default-off, environment-gated, read-only, no secrets.
+assert.ok(updateProof.includes('on:\n  workflow_dispatch:') && !/\n  push:/.test(updateProof), 'update proof must be manual only')
+assert.ok(updateProof.includes("vars.WINDOWS_UPDATE_PROOF_ENABLED == 'true'") && updateProof.includes('environment: windows-release'), 'update proof must be default-off and environment-gated')
+assert.ok(updateProof.includes('contents: read') && !updateProof.includes('contents: write') && !updateProof.includes('secrets.'), 'update proof must hold read-only scope and no secrets')
+assert.ok(updateProof.includes('python scripts/windows-update-proof.py') && updateProof.includes('verify-desktop-signature.ps1'), 'update proof must verify signatures before running the harness')
+
+// Updates stay disabled in committed code; only the opt-in overlay enables them.
+assert.ok(updateTarget.includes('enabled: false') && updateTarget.includes("owner: ''") && updateTarget.includes("repo: ''"), 'committed update target must default to disabled')
 
 console.log('Release-flow contract, token scope, default-off gate, and validation ordering are valid.')

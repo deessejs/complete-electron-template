@@ -71,6 +71,14 @@ Before offering an app to users, prove the following on an isolated Windows x64 
 
 If no isolated fixture repository and authorized fixture release are available, do not fabricate successful end-to-end evidence. Report that the actual installed v1→v2 GitHub Release smoke is blocked on isolated fixture/release infrastructure and customer-independent signing assets. CI packaging or a mocked updater event is not equivalent to this proof.
 
+## Template proof path (manual, owner-gated)
+
+This repository's own two releases use a separate, manually dispatched path, `.github/workflows/template-windows-release.yml`. It is scoped to `deessejs/complete-electron-template` and `main`, is off unless the repository variable `WINDOWS_TEMPLATE_RELEASE_ENABLED` is `true`, and waits for `windows-release` approval in both jobs. The generic publish workflow still excludes the template and never sets `DESKTOP_RELEASE_TEMPLATE_OPT_IN`. The overlay `scripts/apply-template-release-overlay.mjs` supplies the template's repository, publish target, and updater target only inside that run. It refuses to run unless `WINDOWS_PUBLISHER_NAME` holds the owner-supplied signer name; nothing in the repository supplies or guesses that identity.
+
+The update proof, `.github/workflows/template-windows-update-proof.yml`, is also manual and off unless `WINDOWS_UPDATE_PROOF_ENABLED` is `true`. It downloads the two published installers, verifies both signatures against the signer name, installs v1 silently, records a row in the app's own SQLite database, uses the app's existing update controls to apply v2, then checks the installed version, the visible v2 text, and that the same row survives. It holds read-only scope and no secrets. Nothing here is signed or published until the owner supplies the Authenticode certificate secrets and reviewers for `windows-release`.
+
+Committed code keeps updates disabled: `apps/desktop/src/main/update-target.ts` defaults to `enabled: false`, and only the opt-in overlay enables it.
+
 ## References
 
 - [electron-builder auto-update](https://www.electron.build/auto-update)

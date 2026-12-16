@@ -504,6 +504,57 @@ try {
       await assert.rejects(readReleaseConfig(options), `${label} must fail closed`)
     }
   })
+  await scenario('template opt-in: the template repository is refused without the protected opt-in and accepted only with it', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'release-config-template-'))
+    await mkdir(join(dir, 'apps/desktop'), { recursive: true })
+    const templateRepositoryUrl = 'https://github.com/deessejs/complete-electron-template.git'
+    await writeFile(join(dir, 'apps/desktop/package.json'), `${JSON.stringify({ ...JSON.parse(pkg('1.1.0')), repository: { type: 'git', url: templateRepositoryUrl } })}\n`)
+    await writeFile(join(dir, 'apps/desktop/electron-builder.json'), `${JSON.stringify(builderConfig({ publish: [{ provider: 'github', owner: 'deessejs', repo: 'complete-electron-template' }] }))}\n`)
+    const root = new URL(`file://${dir}/`)
+    const template = 'deessejs/complete-electron-template'
+    await assert.rejects(readReleaseConfig({ root, repository: template, templateOptIn: false }), 'template must be refused without the opt-in')
+    const accepted = await readReleaseConfig({ root, repository: template, templateOptIn: true })
+    assert.equal(accepted.repository, template)
+    assert.equal(accepted.tag, 'v1.1.0')
+  })
+
+  await scenario('template overlay: applies identity only for the opt-in and refuses blank or placeholder signer names', async () => {
+    const overlayScript = fileURLToPath(new URL('./apply-template-release-overlay.mjs', import.meta.url))
+    const makeOverlayRoot = async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'release-overlay-'))
+      await mkdir(join(dir, 'scripts'), { recursive: true })
+      await mkdir(join(dir, 'apps/desktop/src/main'), { recursive: true })
+      await copyFile(overlayScript, join(dir, 'scripts/apply-template-release-overlay.mjs'))
+      // The committed starting point has no repository identity; the overlay supplies it.
+      await writeFile(join(dir, 'apps/desktop/package.json'), `${JSON.stringify({ name: 'desktop', version: '1.1.0' })}\n`)
+      await writeFile(join(dir, 'apps/desktop/electron-builder.json'), `${JSON.stringify(builderConfig({ publish: undefined, win: { target: [{ target: 'nsis', arch: ['x64'] }] } }))}\n`)
+      await writeFile(join(dir, 'apps/desktop/src/main/update-target.ts'), 'export const updateTarget = { enabled: false }\n')
+      return dir
+    }
+    const runOverlay = (dir, env) => execFileAsync(process.execPath, [join(dir, 'scripts/apply-template-release-overlay.mjs')], {
+      cwd: dir,
+      env: { PATH: process.env.PATH, HOME: dir, ...env }
+    })
+    const good = { GITHUB_REPOSITORY: 'deessejs/complete-electron-template', DESKTOP_RELEASE_TEMPLATE_OPT_IN: '1', WINDOWS_PUBLISHER_NAME: 'Fixture Publisher' }
+
+    const refused = await makeOverlayRoot()
+    await assert.rejects(runOverlay(refused, { ...good, DESKTOP_RELEASE_TEMPLATE_OPT_IN: '' }), 'overlay must not run without the opt-in')
+    await assert.rejects(runOverlay(refused, { ...good, GITHUB_REPOSITORY: 'someone/else' }), 'overlay must not run for another repository')
+    await assert.rejects(runOverlay(refused, { ...good, WINDOWS_PUBLISHER_NAME: '   ' }), 'blank signer name must fail closed')
+    await assert.rejects(runOverlay(refused, { ...good, WINDOWS_PUBLISHER_NAME: 'Your Publisher Name' }), 'placeholder signer name must fail closed')
+
+    const applied = await makeOverlayRoot()
+    await runOverlay(applied, good)
+    const updated = JSON.parse(await readFile(join(applied, 'apps/desktop/electron-builder.json'), 'utf8'))
+    assert.deepEqual(updated.publish, [{ provider: 'github', owner: 'deessejs', repo: 'complete-electron-template' }])
+    assert.deepEqual(updated.win.publisherName, ['Fixture Publisher'])
+    const packageJson = JSON.parse(await readFile(join(applied, 'apps/desktop/package.json'), 'utf8'))
+    assert.equal(packageJson.repository.url, 'https://github.com/deessejs/complete-electron-template.git')
+    const target = await readFile(join(applied, 'apps/desktop/src/main/update-target.ts'), 'utf8')
+    assert.match(target, /enabled: true/)
+    assert.match(target, /owner: 'deessejs'/)
+  })
+
 } finally {
   await mock.close()
   await rm(root, { recursive: true, force: true })
