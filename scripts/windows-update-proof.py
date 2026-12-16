@@ -487,8 +487,20 @@ def close_app_in_order(evidence, label):
         raise RuntimeError(f"{label}: no app window was found to close in order")
     pid = window.process_id()
     result = subprocess.run(["taskkill", "/PID", str(pid), "/T"], capture_output=True, text=True, check=False)
-    event(evidence, f"{label}: close requested", pid=pid, taskkill_exit_code=result.returncode)
-    wait_for(lambda: when(not app_processes()), TIMEOUTS["app_exit"], f"{label}: the app to exit after a close request")
+    output = normalize(sanitize(f"{result.stdout} {result.stderr}"))[:300]
+    event(evidence, f"{label}: close requested", pid=pid, taskkill_exit_code=result.returncode, taskkill_output=output)
+    try:
+        wait_for(lambda: when(not app_processes()), TIMEOUTS["app_exit"], f"{label}: the app to exit after a close request")
+    except RuntimeError as error:
+        # Observation only: what is still running and what windows remain, so the next run shows the cause.
+        still = [{"id": p["Id"], "name": p["ProcessName"]} for p in app_processes()]
+        windows = []
+        try:
+            windows = top_level_windows()
+        except Exception as window_error:
+            windows = f"unavailable: {type(window_error).__name__}"
+        raise RuntimeError(f"{error}; taskkill exit {result.returncode} ({output!r}); "
+                           f"still running: {still}; top-level windows: {windows}") from error
     event(evidence, f"{label}: app exited")
 
 
