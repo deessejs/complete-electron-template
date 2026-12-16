@@ -83,6 +83,9 @@ def main():
               "the canonical identity must be exactly the product name and the product name plus the version")
 
         check_parsing()
+        check(proof.same_version("0.1.0.0", "0.1.0"), "a four-part ProductVersion must match its three-part version")
+        check(not proof.same_version("0.1.1.0", "0.1.0") and not proof.same_version("0.1.0-beta.1", "0.1.0"),
+              "a different or non-numeric version must not match")
 
         check_raises(lambda: proof.resolve_installation(matches, FIXTURE_IDENTITY, Path(r"C:\ci-fixture-missing"), {}),
                      "two matches must be refused as ambiguous")

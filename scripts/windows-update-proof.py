@@ -256,6 +256,22 @@ def matching_registrations(entries, identity):
             if entry["DisplayName"] in identity["display_names"] and entry["DisplayVersion"] == identity["version"]]
 
 
+def same_version(file_version, version):
+    """Windows stores ProductVersion with four numeric parts (0.1.0 is read back as 0.1.0.0).
+
+    Numeric versions are compared with missing parts as zero. Anything else must match exactly.
+    """
+    if not file_version:
+        return False
+    if file_version == version:
+        return True
+    left, right = file_version.split("."), version.split(".")
+    if not all(part.isdigit() for part in left + right) or max(len(left), len(right)) > 4:
+        return False
+    pad = lambda parts: [int(part) for part in parts] + [0] * (4 - len(parts))
+    return pad(left) == pad(right)
+
+
 def normalized_folder(path):
     return os.path.normcase(os.path.normpath(str(path)))
 
@@ -343,7 +359,7 @@ def resolve_installation(matching, identity, expected_folder, evidence, required
     if entry.get("UninstallerExe") and not Path(entry["UninstallerExe"]).name.lower().startswith("uninstall"):
         raise RuntimeError("The registration's UninstallString does not name an uninstaller")
     product_version = safe_file_version(exe)
-    if product_version != identity["version"]:
+    if not same_version(product_version, identity["version"]):
         raise RuntimeError(f"Executable ProductVersion {product_version!r} is not {identity['version']}")
     evidence["identified_installation"] = {
         "registration": registration_summary(entry),
