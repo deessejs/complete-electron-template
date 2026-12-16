@@ -503,24 +503,37 @@ def close_app_in_order(evidence, label):
     window = app_window()
     if window is None:
         raise RuntimeError(f"{label}: no app window was found to close in order")
-    pid = window.process_id()
+    hung_before = window_hung(window)
     windows_before = top_level_windows()
-    result = subprocess.run(["taskkill", "/PID", str(pid), "/T"], capture_output=True, text=True, check=False)
-    output = normalize(sanitize(f"{result.stdout} {result.stderr}"))[:300]
-    event(evidence, f"{label}: close requested", pid=pid, taskkill_exit_code=result.returncode, taskkill_output=output)
+    # A user closes the window with its own Close caption control, found through UI Automation. A close request sent
+    # to the process (taskkill without /F) was observed not to close this window, so it is no longer used here.
+    buttons = window.descendants(control_type="Button", title="Close")
+    if not buttons:
+        raise RuntimeError(f"{label}: the app window exposes no Close control; hung: {hung_before}; windows: {windows_before}")
+    buttons[0].click_input()
+    event(evidence, f"{label}: close control activated", windows_before=len(windows_before), hung_before=hung_before)
     try:
-        wait_for(lambda: when(not app_processes()), TIMEOUTS["app_exit"], f"{label}: the app to exit after a close request")
+        wait_for(lambda: when(not app_processes()), TIMEOUTS["app_exit"], f"{label}: the app to exit after its Close control")
     except RuntimeError as error:
-        # Observation only: what is still running, which windows existed before and after, and the app's own output.
+        # Observation only: what is still running, the window's state, and the app's own console output.
         still = [{"id": p["Id"], "name": p["ProcessName"]} for p in app_processes()]
         try:
             windows_after = top_level_windows()
+            hung_after = window_hung(window)
         except Exception as window_error:
-            windows_after = f"unavailable: {type(window_error).__name__}"
-        raise RuntimeError(f"{error}; taskkill exit {result.returncode} ({output!r}); still running: {still}; "
-                           f"windows before close: {windows_before}; windows after: {windows_after}; "
+            windows_after, hung_after = f"unavailable: {type(window_error).__name__}", None
+        raise RuntimeError(f"{error}; still running: {still}; windows before: {windows_before}; windows after: {windows_after}; "
+                           f"hung before: {hung_before}; hung after: {hung_after}; "
                            f"app output tail: {stdio_tail()!r}") from error
     event(evidence, f"{label}: app exited")
+
+
+def window_hung(window):
+    """Whether Windows reports the window's thread as not responding. Read only."""
+    try:
+        return bool(ctypes.windll.user32.IsHungAppWindow(window.handle))
+    except Exception as error:
+        return f"unavailable: {type(error).__name__}"
 
 
 def seed(database):
