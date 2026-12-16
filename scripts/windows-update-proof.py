@@ -30,6 +30,7 @@ import shutil
 import sqlite3
 import subprocess
 import time
+import winreg
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -139,30 +140,69 @@ def safe_file_version(exe):
         return None
 
 
-def installed_registrations():
-    command = (
-        "Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', "
-        "'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', "
-        "'HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' "
-        "-ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq '" + PRODUCT + "' } "
-        "| Select-Object DisplayName, DisplayVersion, InstallLocation | ConvertTo-Json -Compress"
-    )
-    return ps_json(command)
+UNINSTALL_PATH = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+# Each registry view is explicit, not inherited from the host. HKCU has a single view. HKLM is read in its 64-bit
+# view and in the WOW6432Node 32-bit view. The NSIS preview is per-user (perMachine=false), so only the current-user
+# view can legitimately hold its registration.
+REGISTRY_VIEWS = (
+    ("current-user", winreg.HKEY_CURRENT_USER, 0),
+    ("machine-64", winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_64KEY),
+    ("machine-32", winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_32KEY),
+)
+REGISTRY_VALUES = ("DisplayName", "DisplayVersion", "InstallLocation")
+ERROR_NO_MORE_ITEMS = 259
+
+
+def read_string_value(key, name):
+    try:
+        value, _kind = winreg.QueryValueEx(key, name)
+    except FileNotFoundError:
+        return None
+    return value if isinstance(value, str) else None
+
+
+def read_uninstall_entries():
+    """Every uninstall entry that has a DisplayName, in each explicit registry view.
+
+    A view whose Uninstall key does not exist is genuinely absent and is skipped. Any other registry error is raised
+    with the view and the failing operation, never swallowed. Only the three values used for matching are returned.
+    """
+    entries = []
+    for view, hive, view_flag in REGISTRY_VIEWS:
+        access = winreg.KEY_READ | view_flag
+        try:
+            root = winreg.OpenKey(hive, UNINSTALL_PATH, 0, access)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise RuntimeError(f"Cannot open the {view} uninstall hive: winerror={getattr(error, 'winerror', None)}") from error
+        with root:
+            index = 0
+            while True:
+                try:
+                    child_name = winreg.EnumKey(root, index)
+                except OSError as error:
+                    if getattr(error, "winerror", None) == ERROR_NO_MORE_ITEMS:
+                        break
+                    raise RuntimeError(f"Cannot enumerate the {view} uninstall keys at {index}: winerror={getattr(error, 'winerror', None)}") from error
+                index += 1
+                try:
+                    with winreg.OpenKey(root, child_name, 0, access) as child:
+                        values = {name: read_string_value(child, name) for name in REGISTRY_VALUES}
+                except OSError as error:
+                    raise RuntimeError(f"Cannot read the {view} uninstall entry {child_name}: winerror={getattr(error, 'winerror', None)}") from error
+                if values["DisplayName"]:
+                    entries.append({"view": view, "key": child_name, **values})
+    return entries
 
 
 def uninstall_entries():
-    """Every uninstall entry in the current-user and machine hives (both registry views), without a name filter.
+    return read_uninstall_entries()
 
-    Used to read back what the installer actually registered; never to guess a location.
-    """
-    command = (
-        "Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', "
-        "'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', "
-        "'HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' "
-        "-ErrorAction SilentlyContinue | Where-Object { $_.DisplayName } "
-        "| Select-Object DisplayName, DisplayVersion, InstallLocation, PSParentPath | ConvertTo-Json -Compress"
-    )
-    return ps_json(command)
+
+def installed_registrations():
+    """Registrations whose DisplayName is exactly the product name, in any view. Callers require exactly one."""
+    return [entry for entry in read_uninstall_entries() if entry["DisplayName"] == PRODUCT]
 
 
 def verify_signature(exe, publisher):
@@ -190,6 +230,8 @@ def verify_installed(exe, version, publisher, evidence, label):
     if len(registrations) != 1:
         raise RuntimeError(f"{label}: expected one NSIS uninstall registration for {PRODUCT}, found {len(registrations)}")
     registration = registrations[0]
+    if registration["view"] != "current-user":
+        raise RuntimeError(f"{label}: the per-user NSIS registration was found in the {registration['view']} view")
     location = str(registration.get("InstallLocation") or "").rstrip("\\").lower()
     if location != str(INSTALL_DIR).rstrip("\\").lower():
         raise RuntimeError(f"{label}: registered InstallLocation {location!r} is not the proof install directory")

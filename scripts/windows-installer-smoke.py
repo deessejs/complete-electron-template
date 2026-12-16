@@ -47,14 +47,24 @@ def isolate_profile():
 
 
 def product_registrations():
-    return [entry for entry in proof.uninstall_entries() if entry.get("DisplayName") == proof.PRODUCT]
+    return proof.installed_registrations()
 
 
 def seen_entries():
-    # Names and locations only, for the job log and the evidence file. Never secret values.
-    return [{"DisplayName": e.get("DisplayName"), "DisplayVersion": e.get("DisplayVersion"),
-             "InstallLocation": e.get("InstallLocation"), "hive": e.get("PSParentPath")}
-            for e in proof.uninstall_entries()]
+    # Product-related entries are listed in full (names, versions, locations, view). Unrelated programs are only counted.
+    # If the registry itself cannot be read, the error is recorded instead of hiding the original failure.
+    try:
+        entries = proof.read_uninstall_entries()
+    except Exception as error:
+        return {"read_error": f"{type(error).__name__}: {error}"}
+    product = proof.PRODUCT.lower()
+    related = [
+        {"view": e["view"], "key": e["key"], "DisplayName": e["DisplayName"],
+         "DisplayVersion": e["DisplayVersion"], "InstallLocation": e["InstallLocation"]}
+        for e in entries
+        if e["DisplayName"] == proof.PRODUCT or product in (e["InstallLocation"] or "").lower()
+    ]
+    return {"total_entries": len(entries), "unrelated_entries_not_listed": len(entries) - len(related), "related": related}
 
 
 def install_preview(installer, evidence):
@@ -71,6 +81,8 @@ def install_preview(installer, evidence):
     if len(registrations) != 1:
         raise RuntimeError(f"Expected exactly one {proof.PRODUCT} registration after the install, found {len(registrations)}")
     registration = registrations[0]
+    if registration["view"] != "current-user":
+        raise RuntimeError(f"The per-user preview registration appeared in the {registration['view']} view")
     location = str(registration.get("InstallLocation") or "").strip()
     if not location or not Path(location).is_dir():
         raise RuntimeError(f"The registered InstallLocation {location!r} is not an existing directory")

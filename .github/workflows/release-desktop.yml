@@ -34,6 +34,10 @@ jobs:
       - name: Install the Windows UI Automation driver
         # Pinned. Used only to read the standard UI Automation tree; no debugging switch or listener is used.
         run: python -m pip install pywinauto==0.6.9
+      - name: Check the uninstall-registry contract with fixtures
+        # Writes and removes only its own uniquely named fixture entries in the current user's Uninstall key.
+        shell: pwsh
+        run: python scripts/test-windows-registry-enumeration.py
       - name: Smoke-test the unsigned preview installer through UI Automation
         # Disposable rehearsal: installs the artifact above, checks Settings is visible, closes and relaunches,
         # and confirms a sentinel row survives in an isolated profile. Not a signing, update, or data-preservation proof.

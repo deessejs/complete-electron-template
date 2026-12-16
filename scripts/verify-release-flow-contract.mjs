@@ -146,4 +146,13 @@ assert.ok(smoke.includes('"Settings"') && smoke.includes('sentinel_survived_rela
 assert.ok(smoke.includes('isolate_profile') && smoke.includes('smoke-appdata') && smoke.includes('stop_after_failure'), 'the smoke must run in an isolated profile and stop only after diagnostics')
 assert.ok(!smoke.includes('except Exception:\n        pass') && !smoke.includes('skip'), 'the smoke must never pass by skipping or swallowing a failure')
 
+// Uninstall-registry contract: enumerated in Python winreg over explicit views, never through PowerShell output parsing.
+const [registryTest] = await Promise.all([read('scripts/test-windows-registry-enumeration.py')])
+assert.ok(updateHarness.includes('import winreg') && updateHarness.includes('REGISTRY_VIEWS') && updateHarness.includes('KEY_WOW64_32KEY') && updateHarness.includes('KEY_WOW64_64KEY'), 'registry enumeration must use explicit winreg views')
+assert.ok(!updateHarness.includes('Get-ItemProperty') && !smoke.includes('Get-ItemProperty'), 'registry enumeration must not depend on PowerShell output parsing')
+assert.ok(updateHarness.includes('ERROR_NO_MORE_ITEMS') && updateHarness.includes('raise RuntimeError(f"Cannot enumerate'), 'only a genuinely absent key is tolerated; other registry errors are raised')
+assert.ok(updateHarness.includes('if registration["view"] != "current-user"'), 'the proof must require the per-user registration view')
+assert.ok(registryTest.includes('CreateKeyEx') && registryTest.includes('DeleteKey') && registryTest.includes('FIXTURE_NAME') && !registryTest.includes('print(entry'), 'the registry contract test must create and delete only its own fixtures and list no unrelated entries')
+assert.ok(releaseDesktop.indexOf('scripts/test-windows-registry-enumeration.py') < releaseDesktop.indexOf('scripts/windows-installer-smoke.py'), 'the registry contract must be checked before the smoke runs')
+
 console.log('Release-flow contract, token scope, default-off gate, and validation ordering are valid.')
