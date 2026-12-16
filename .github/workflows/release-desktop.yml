@@ -28,3 +28,30 @@ jobs:
           name: windows-x64-installer
           path: apps/desktop/release/*.exe
           if-no-files-found: error
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the Windows UI Automation driver
+        # Pinned. Used only to read the standard UI Automation tree; no debugging switch or listener is used.
+        run: python -m pip install pywinauto==0.6.9
+      - name: Check the uninstall-registry contract with fixtures
+        # Writes and removes only its own uniquely named fixture entries in the current user's Uninstall key.
+        shell: pwsh
+        run: python scripts/test-windows-registry-enumeration.py
+      - name: Smoke-test the unsigned preview installer through UI Automation
+        # Disposable rehearsal: installs the artifact above, checks Settings is visible, closes and relaunches,
+        # and confirms a sentinel row survives in an isolated profile. Not a signing, update, or data-preservation proof.
+        shell: pwsh
+        env:
+          EVIDENCE_PATH: ${{ runner.temp }}/installer-smoke-evidence.json
+        run: python scripts/windows-installer-smoke.py
+      - name: Retain the installer smoke evidence and sanitized diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-smoke-evidence
+          path: |
+            ${{ runner.temp }}/installer-smoke-evidence.json
+            ${{ runner.temp }}/installer-smoke-diagnostics
+          if-no-files-found: warn
+          retention-days: 30

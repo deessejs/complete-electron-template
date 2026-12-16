@@ -8,12 +8,13 @@ import { backupDatabase, initDatabase, closeSqlite, runMigrations } from '@elect
 import { store as settingsStore } from './settings.js'
 import { closeProject } from './projects.js'
 import { autoUpdater } from 'electron-updater'
+import { updateTarget } from './update-target.js'
 
-// Set these only after configuring this generated app's own public GitHub
+// Set in update-target.ts only after configuring this generated app's own public GitHub
 // repository and signed release workflow. Development builds stay disabled.
-const updatesEnabled = false
-const updateOwner = ''
-const updateRepo = ''
+const updatesEnabled = updateTarget.enabled
+const updateOwner = updateTarget.owner
+const updateRepo = updateTarget.repo
 
 const mainDirectory = dirname(fileURLToPath(import.meta.url))
 const dataPath = join(app.getPath('userData'), 'data')

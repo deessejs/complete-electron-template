@@ -45,13 +45,28 @@ jobs:
           node-version: 22.16
           cache: pnpm
       - name: Require this exact Changesets version commit and own repository
+        # The release is bounded by this push's previous branch tip, so every commit the push delivered is validated.
         shell: bash
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+          RELEASE_BASE_OUTPUT: ${{ runner.temp }}/release-base.txt
         run: |
           node scripts/validate-release-commit.mjs
           version=$(node -p "require('./apps/desktop/package.json').version")
           echo "RELEASE_TAG=v$version" >> "$GITHUB_ENV"
+      - name: Check the retained release base
+        shell: bash
+        run: |
+          base=$(cat "$RUNNER_TEMP/release-base.txt")
+          [[ "$base" =~ ^[0-9a-f]{40}$ ]]
+      - name: Retain the validated release base for a same-commit staging retry
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-base
+          path: ${{ runner.temp }}/release-base.txt
+          if-no-files-found: error
+          retention-days: 90
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Require protected signing credentials
@@ -151,6 +166,28 @@ jobs:
         run: |
           version=$(node -p "require('./apps/desktop/package.json').version")
           echo "RELEASE_TAG=v$version" >> "$GITHUB_ENV"
+      - name: Bound the staging range from this push
+        # The push event's previous tip bounds the release exactly as in the build job.
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: echo "GITHUB_EVENT_BEFORE=$EVENT_BEFORE" >> "$GITHUB_ENV"
+      - name: Download the validated release base from the source run
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release-base
+          path: release-base-source
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Use the release base the source run validated
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          base=$(cat release-base-source/release-base.txt)
+          [[ "$base" =~ ^[0-9a-f]{40}$ ]]
+          echo "GITHUB_EVENT_BEFORE=$base" >> "$GITHUB_ENV"
       - name: Stage immutable assets and publish the verified draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

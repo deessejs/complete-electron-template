@@ -4,13 +4,18 @@ const templateRepository = 'deessejs/complete-electron-template'
 const stableVersion = /^\d+\.\d+\.\d+$/
 
 // Fails closed: every release gate reads its configuration through this single function.
+// The template repository is hard-blocked unless the protected, manually dispatched template workflow
+// sets DESKTOP_RELEASE_TEMPLATE_OPT_IN=1. Generated projects never set it and never match the template name.
 export async function readReleaseConfig({
   root = new URL('../', import.meta.url),
-  repository = process.env.GITHUB_REPOSITORY
+  repository = process.env.GITHUB_REPOSITORY,
+  templateOptIn = process.env.DESKTOP_RELEASE_TEMPLATE_OPT_IN === '1'
 } = {}) {
   const repositoryName = String(repository ?? '').toLowerCase()
   if (!/^[^/\s]+\/[^/\s]+$/.test(repositoryName)) throw new Error('GITHUB_REPOSITORY must be owner/repo.')
-  if (repositoryName === templateRepository) throw new Error('The template repository is never a release target.')
+  if (repositoryName === templateRepository && !templateOptIn) {
+    throw new Error('The template repository is never a release target without the protected template opt-in.')
+  }
 
   const packageJson = JSON.parse(await readFile(new URL('apps/desktop/package.json', root), 'utf8'))
   const builder = JSON.parse(await readFile(new URL('apps/desktop/electron-builder.json', root), 'utf8'))

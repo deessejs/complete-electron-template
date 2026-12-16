@@ -101,7 +101,43 @@ async function createFixture() {
     'apps/desktop/CHANGELOG.md': changelog('0.9.0', '1.0.0'),
     '.changeset/feature-one.md': null
   })
-  return { root, shas: { base, valid, appCode, downgrade } }
+  // Merge commit (the repository's convention): a version-only branch merged into base with --no-ff.
+  // The release commit is judged by its net change against its first parent, which is the base branch.
+  await git(root, ['checkout', '-q', '--detach', base])
+  const versionBranch = await commitTree(root, 'version branch', {
+    'apps/desktop/package.json': pkg('1.1.0'),
+    'apps/desktop/CHANGELOG.md': changelog('1.1.0', '1.0.0'),
+    '.changeset/feature-one.md': null
+  })
+  await git(root, ['checkout', '-q', '--detach', base])
+  await git(root, ['merge', '--no-ff', '-q', '-m', 'merge version 1.1.0', versionBranch])
+  const mergedVersion = await git(root, ['rev-parse', 'HEAD'])
+  // Merge commit carrying app code: the merged net change includes app code, so it must be refused.
+  await git(root, ['checkout', '-q', '--detach', base])
+  const mixedBranch = await commitTree(root, 'version and app code branch', {
+    'apps/desktop/package.json': pkg('1.1.0'),
+    'apps/desktop/CHANGELOG.md': changelog('1.1.0', '1.0.0'),
+    '.changeset/feature-one.md': null,
+    'apps/desktop/src/main/index.ts': 'export {}\n'
+  })
+  await git(root, ['checkout', '-q', '--detach', base])
+  await git(root, ['merge', '--no-ff', '-q', '-m', 'merge version and app code', mixedBranch])
+  const mergedAppCode = await git(root, ['rev-parse', 'HEAD'])
+  // Multi-commit landing (a rebase of two commits): app code first, then a version-only commit.
+  // The last commit alone looks valid against its parent; only the range from the previous tip exposes the app code.
+  await git(root, ['checkout', '-q', '--detach', base])
+  const appFirst = await commitTree(root, 'app code first', {
+    'apps/desktop/src/main/index.ts': 'export {}\n'
+  })
+  const versionLast = await commitTree(root, 'version last', {
+    'apps/desktop/package.json': pkg('1.1.0'),
+    'apps/desktop/CHANGELOG.md': changelog('1.1.0', '1.0.0'),
+    '.changeset/feature-one.md': null
+  })
+  return {
+    root,
+    shas: { base, valid, appCode, downgrade, mergedVersion, mergedAppCode, appFirst, versionLast }
+  }
 }
 
 // Synthetic installer bytes only; never signed, never uploaded anywhere.
@@ -267,7 +303,8 @@ async function startMockGitHub() {
   }
 }
 
-async function runStage(root, { sha, tag, base, env = {} }) {
+// `before` is the push event's previous branch tip. By default each run is a push whose previous tip is the fixture base.
+async function runStage(root, { sha, tag, base, before = pushBase, env = {} }) {
   try {
     const { stdout } = await execFileAsync(process.execPath, ['scripts/stage-desktop-release.mjs'], {
       cwd: root,
@@ -278,6 +315,7 @@ async function runStage(root, { sha, tag, base, env = {} }) {
         GH_TOKEN: fixtureToken,
         GITHUB_REPOSITORY: repository,
         GITHUB_SHA: sha,
+        GITHUB_EVENT_BEFORE: before,
         RELEASE_TAG: tag,
         DESKTOP_RELEASE_API_URL: base,
         DESKTOP_RELEASE_UPLOAD_URL: base,
@@ -303,6 +341,7 @@ const asset = (name, digest) => ({ id: 1, name, digest })
 const mock = await startMockGitHub()
 const fixture = await createFixture()
 const { root, shas } = fixture
+const pushBase = shas.base
 const checkout = (sha) => git(root, ['checkout', '-q', '--detach', sha])
 const failures = []
 
@@ -411,6 +450,82 @@ try {
     assert.equal(mock.state.writes.length, 0)
   })
 
+  await scenario('accepts a two-parent merge whose net change is a version commit, judged against its base parent', async () => {
+    mock.reset()
+    await checkout(shas.mergedVersion)
+    await writeReleaseAssets(root)
+    // No push event (manual path): only the two-parent merge shape is bounded, by its first parent.
+    const result = await runStage(root, { sha: shas.mergedVersion, tag: 'v1.1.0', base: mock.base, before: '' })
+    assert.equal(result.ok, true, result.message)
+    assert.equal(mock.state.releases.length, 1)
+    assert.equal(mock.state.releases[0].draft, false)
+  })
+
+  await scenario('accepts a first release on a push whose whole range is version-only, with older tags and an unrelated draft present', async () => {
+    mock.reset({
+      tags: { 'v0.0.8': shas.base },
+      releases: [{ ...draft(3, [], shas.base), tag_name: 'v0.0.8', name: 'v0.0.8' }]
+    })
+    await checkout(shas.valid)
+    await writeReleaseAssets(root)
+    const result = await runStage(root, { sha: shas.valid, tag: 'v1.1.0', base: mock.base })
+    assert.equal(result.ok, true, result.message)
+    assert.equal(countWrites(mock.state, refsPath), 1, 'only the new tag is created')
+    assert.equal(mock.state.tags.get('v0.0.8'), shas.base, 'older tags are never moved')
+    assert.equal(mock.state.releases.find((release) => release.id === 3).draft, true, 'the unrelated older draft is left alone')
+    assert.equal(mock.state.releases.filter((release) => release.tag_name === 'v1.1.0' && !release.draft).length, 1)
+  })
+
+  await scenario('rejects a multi-commit landing whose earlier commit carries app code, even when the last commit is version-only', async () => {
+    await checkout(shas.versionLast)
+    await writeReleaseAssets(root, { version: '1.1.0' })
+    mock.reset()
+    const result = await runStage(root, { sha: shas.versionLast, tag: 'v1.1.0', base: mock.base })
+    assert.equal(result.ok, false)
+    assert.match(result.message, /Changesets version commit/)
+    assert.equal(mock.state.writes.length, 0)
+  })
+
+  await scenario('rejects a squash or rebase commit on the manual path, where no push range bounds it', async () => {
+    await checkout(shas.valid)
+    await writeReleaseAssets(root)
+    mock.reset()
+    const result = await runStage(root, { sha: shas.valid, tag: 'v1.1.0', base: mock.base, before: '' })
+    assert.equal(result.ok, false)
+    assert.match(result.message, /two-parent merge commit/)
+    assert.equal(mock.state.writes.length, 0)
+  })
+
+  await scenario('rejects a push whose previous tip is not an ancestor of the release commit before any write', async () => {
+    await checkout(shas.valid)
+    await writeReleaseAssets(root)
+    mock.reset()
+    const result = await runStage(root, { sha: shas.valid, tag: 'v1.1.0', base: mock.base, before: shas.mergedAppCode })
+    assert.equal(result.ok, false)
+    assert.match(result.message, /ancestor/)
+    assert.equal(mock.state.writes.length, 0)
+  })
+
+  await scenario('rejects a push with no real previous tip (a new branch) before any write', async () => {
+    await checkout(shas.valid)
+    await writeReleaseAssets(root)
+    mock.reset()
+    const result = await runStage(root, { sha: shas.valid, tag: 'v1.1.0', base: mock.base, before: '0'.repeat(40) })
+    assert.equal(result.ok, false)
+    assert.match(result.message, /real previous branch tip/)
+    assert.equal(mock.state.writes.length, 0)
+  })
+
+  await scenario('rejects a two-parent merge that carries app code before any write', async () => {
+    await checkout(shas.mergedAppCode)
+    await writeReleaseAssets(root)
+    mock.reset()
+    const result = await runStage(root, { sha: shas.mergedAppCode, tag: 'v1.1.0', base: mock.base })
+    assert.equal(result.ok, false)
+    assert.match(result.message, /Changesets version commit/)
+    assert.equal(mock.state.writes.length, 0)
+  })
+
   await scenario('rejects a version commit whose version does not increase before any write', async () => {
     await checkout(shas.downgrade)
     await writeReleaseAssets(root, { version: '0.9.0' })
@@ -504,6 +619,57 @@ try {
       await assert.rejects(readReleaseConfig(options), `${label} must fail closed`)
     }
   })
+  await scenario('template opt-in: the template repository is refused without the protected opt-in and accepted only with it', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'release-config-template-'))
+    await mkdir(join(dir, 'apps/desktop'), { recursive: true })
+    const templateRepositoryUrl = 'https://github.com/deessejs/complete-electron-template.git'
+    await writeFile(join(dir, 'apps/desktop/package.json'), `${JSON.stringify({ ...JSON.parse(pkg('1.1.0')), repository: { type: 'git', url: templateRepositoryUrl } })}\n`)
+    await writeFile(join(dir, 'apps/desktop/electron-builder.json'), `${JSON.stringify(builderConfig({ publish: [{ provider: 'github', owner: 'deessejs', repo: 'complete-electron-template' }] }))}\n`)
+    const root = new URL(`file://${dir}/`)
+    const template = 'deessejs/complete-electron-template'
+    await assert.rejects(readReleaseConfig({ root, repository: template, templateOptIn: false }), 'template must be refused without the opt-in')
+    const accepted = await readReleaseConfig({ root, repository: template, templateOptIn: true })
+    assert.equal(accepted.repository, template)
+    assert.equal(accepted.tag, 'v1.1.0')
+  })
+
+  await scenario('template overlay: applies identity only for the opt-in and refuses blank or placeholder signer names', async () => {
+    const overlayScript = fileURLToPath(new URL('./apply-template-release-overlay.mjs', import.meta.url))
+    const makeOverlayRoot = async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'release-overlay-'))
+      await mkdir(join(dir, 'scripts'), { recursive: true })
+      await mkdir(join(dir, 'apps/desktop/src/main'), { recursive: true })
+      await copyFile(overlayScript, join(dir, 'scripts/apply-template-release-overlay.mjs'))
+      // The committed starting point has no repository identity; the overlay supplies it.
+      await writeFile(join(dir, 'apps/desktop/package.json'), `${JSON.stringify({ name: 'desktop', version: '1.1.0' })}\n`)
+      await writeFile(join(dir, 'apps/desktop/electron-builder.json'), `${JSON.stringify(builderConfig({ publish: undefined, win: { target: [{ target: 'nsis', arch: ['x64'] }] } }))}\n`)
+      await writeFile(join(dir, 'apps/desktop/src/main/update-target.ts'), 'export const updateTarget = { enabled: false }\n')
+      return dir
+    }
+    const runOverlay = (dir, env) => execFileAsync(process.execPath, [join(dir, 'scripts/apply-template-release-overlay.mjs')], {
+      cwd: dir,
+      env: { PATH: process.env.PATH, HOME: dir, ...env }
+    })
+    const good = { GITHUB_REPOSITORY: 'deessejs/complete-electron-template', DESKTOP_RELEASE_TEMPLATE_OPT_IN: '1', WINDOWS_PUBLISHER_NAME: 'Fixture Publisher' }
+
+    const refused = await makeOverlayRoot()
+    await assert.rejects(runOverlay(refused, { ...good, DESKTOP_RELEASE_TEMPLATE_OPT_IN: '' }), 'overlay must not run without the opt-in')
+    await assert.rejects(runOverlay(refused, { ...good, GITHUB_REPOSITORY: 'someone/else' }), 'overlay must not run for another repository')
+    await assert.rejects(runOverlay(refused, { ...good, WINDOWS_PUBLISHER_NAME: '   ' }), 'blank signer name must fail closed')
+    await assert.rejects(runOverlay(refused, { ...good, WINDOWS_PUBLISHER_NAME: 'Your Publisher Name' }), 'placeholder signer name must fail closed')
+
+    const applied = await makeOverlayRoot()
+    await runOverlay(applied, good)
+    const updated = JSON.parse(await readFile(join(applied, 'apps/desktop/electron-builder.json'), 'utf8'))
+    assert.deepEqual(updated.publish, [{ provider: 'github', owner: 'deessejs', repo: 'complete-electron-template' }])
+    assert.deepEqual(updated.win.publisherName, ['Fixture Publisher'])
+    const packageJson = JSON.parse(await readFile(join(applied, 'apps/desktop/package.json'), 'utf8'))
+    assert.equal(packageJson.repository.url, 'https://github.com/deessejs/complete-electron-template.git')
+    const target = await readFile(join(applied, 'apps/desktop/src/main/update-target.ts'), 'utf8')
+    assert.match(target, /enabled: true/)
+    assert.match(target, /owner: 'deessejs'/)
+  })
+
 } finally {
   await mock.close()
   await rm(root, { recursive: true, force: true })

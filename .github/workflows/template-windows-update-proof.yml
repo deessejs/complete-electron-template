@@ -1,0 +1,107 @@
+name: Template Windows update proof (manual)
+
+# Manual, template-only proof of the built-in Windows updater with real GitHub Release assets.
+# Default-off: runs only when WINDOWS_UPDATE_PROOF_ENABLED is 'true' in this repository and only after
+# approval of the protected windows-release environment. It holds read-only contents and no secrets: it
+# downloads published installers, verifies their Authenticode signatures against the owner-supplied
+# publisher name, and runs the proof harness.
+on:
+  workflow_dispatch:
+    inputs:
+      v1_tag:
+        description: Published release tag for the installed starting version (for example v0.1.1)
+        required: true
+        type: string
+      v2_tag:
+        description: Published release tag the app must update to (for example v0.1.2)
+        required: true
+        type: string
+      expected_v2_text:
+        description: Visible text that only the v2 renderer shows
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: template-windows-update-proof
+  cancel-in-progress: false
+
+jobs:
+  prove-update:
+    if: >-
+      github.repository == 'deessejs/complete-electron-template' &&
+      github.ref == 'refs/heads/main' &&
+      vars.WINDOWS_UPDATE_PROOF_ENABLED == 'true'
+    runs-on: windows-latest
+    environment: windows-release
+    permissions:
+      contents: read
+    env:
+      V1_TAG: ${{ inputs.v1_tag }}
+      V2_TAG: ${{ inputs.v2_tag }}
+      EXPECTED_V2_TEXT: ${{ inputs.expected_v2_text }}
+      WINDOWS_PUBLISHER_NAME: ${{ vars.WINDOWS_PUBLISHER_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the Windows UI Automation driver
+        # Pinned. The app is driven through the standard UI Automation tree; no debugging switch is used.
+        run: python -m pip install pywinauto==0.6.9
+      - name: Validate the requested published tags
+        shell: bash
+        run: |
+          [[ "$V1_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$V2_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$V1_TAG" != "$V2_TAG" ]]
+          [[ -n "$WINDOWS_PUBLISHER_NAME" ]]
+      - name: Download the published installers for both tags (public, unauthenticated)
+        # The repository is public and the releases are published, so no credential is used or needed.
+        # Each asset must match the size and SHA-256 digest that GitHub reports for it.
+        shell: pwsh
+        run: |
+          $headers = @{ Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          function Get-PublishedInstaller([string]$Tag, [string]$Directory) {
+            $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/$Tag" -Headers $headers
+            if ($release.draft -or $release.prerelease) { throw "$Tag is not a published stable release." }
+            $assets = @($release.assets | Where-Object { $_.name -like '*.exe' })
+            if ($assets.Count -ne 1) { throw "Expected exactly one installer asset for $Tag." }
+            if (-not $assets[0].digest -or -not $assets[0].digest.StartsWith('sha256:')) { throw "GitHub reported no SHA-256 digest for $Tag." }
+            New-Item -ItemType Directory -Force -Path $Directory | Out-Null
+            $target = Join-Path $Directory $assets[0].name
+            Invoke-WebRequest -Uri $assets[0].browser_download_url -OutFile $target
+            $file = Get-Item -LiteralPath $target
+            if ($file.Length -ne [int64]$assets[0].size) { throw "Downloaded $($assets[0].name) has an unexpected size." }
+            $digest = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ("sha256:$digest" -ne $assets[0].digest) { throw "Downloaded $($assets[0].name) does not match its published digest." }
+            return $target
+          }
+          $v1 = Get-PublishedInstaller $env:V1_TAG (Join-Path $env:RUNNER_TEMP 'v1')
+          $v2 = Get-PublishedInstaller $env:V2_TAG (Join-Path $env:RUNNER_TEMP 'v2')
+          Add-Content -Path $env:GITHUB_ENV -Value "V1_INSTALLER=$v1"
+          Add-Content -Path $env:GITHUB_ENV -Value "V2_INSTALLER=$v2"
+      - name: Verify both published installers are signed by the expected publisher
+        shell: pwsh
+        run: |
+          ./scripts/verify-desktop-signature.ps1 -ReleaseDirectory "$env:RUNNER_TEMP\v1" -PublisherName $env:WINDOWS_PUBLISHER_NAME
+          ./scripts/verify-desktop-signature.ps1 -ReleaseDirectory "$env:RUNNER_TEMP\v2" -PublisherName $env:WINDOWS_PUBLISHER_NAME
+      - name: Run the update proof with the installed v1 and the real v2 release
+        shell: pwsh
+        env:
+          EVIDENCE_PATH: ${{ runner.temp }}/update-proof-evidence.json
+        run: python scripts/windows-update-proof.py
+      - name: Retain the update proof evidence and sanitized diagnostics
+        # Diagnostics hold no database file, credentials, or row contents (see the harness); logs are redacted and capped.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-update-proof-evidence
+          path: |
+            ${{ runner.temp }}/update-proof-evidence.json
+            ${{ runner.temp }}/update-proof-diagnostics
+          if-no-files-found: warn
+          retention-days: 90
