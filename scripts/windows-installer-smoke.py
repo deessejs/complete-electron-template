@@ -2,25 +2,26 @@
 
 It is not a signing check, not an update proof, and not a data-preservation proof of any real release.
 
-It installs the NSIS preview artifact the job just built, into a fresh directory, and starts the app exactly as a
-user would: no debugging switch, no listener, no product hook. It drives the app only through Windows UI Automation.
-Steps:
+It installs the NSIS preview artifact the job just built, starts the app exactly as a user would (no debugging
+switch, no listener, no product hook), and drives it only through Windows UI Automation. Steps:
 
-1. Silent install into a clean directory. Registration and ProductVersion must match the package version.
-   The artifact is unsigned, so its signature is recorded as not checked, never as valid.
-2. Start the app in an isolated profile (APPDATA and LOCALAPPDATA point at fresh folders for this job).
-   Pass only when UI Automation can see a control named "Settings". A missing UI tree fails the job.
-3. The app's first launch creates its own database. The location is discovered, not assumed.
-4. Close the app in order (a close request, then a wait for exit), write a sentinel row while no app runs,
-   relaunch, and wait for "Settings" again.
-5. Close in order, then check the sentinel row still exists in the same database file.
+1. Requires a clean runner: no uninstall registration for the product exists before the install.
+2. Runs the installer silently with /S only. The one-click preview installer's directory is not assumed (no /D=).
+   Its APPDATA and LOCALAPPDATA point at isolated folders, so the default per-user location lands there.
+3. Reads back the registration. Exactly one registration whose DisplayName is the product must appear. The install
+   location comes from that registration, and the executable there must report the package version. Zero or more
+   than one registration fails the job, and the job log prints every uninstall entry seen.
+4. Starts the app with no extra arguments. UI Automation must see a control named "Settings" (no silent fallback).
+5. Discovers the database by diffing the isolated app-data folder across the first launch. Closes in order, writes a
+   sentinel row while no app runs, relaunches, waits for "Settings", closes in order, and checks the sentinel row.
 
-Failures capture sanitized diagnostics first (see windows-update-proof.py) before anything is forcibly stopped.
-The harness module is reused so the same install, launch, and shutdown code is exercised, not a copy of it.
+The signature is recorded as not checked. Failures capture sanitized diagnostics first (see windows-update-proof.py).
+The harness module is reused so the same launch, shutdown, and diagnostic code is exercised, not a copy of it.
 """
 import importlib.util
 import json
 import os
+import subprocess
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -30,6 +31,7 @@ _spec.loader.exec_module(proof)
 
 RUNNER_TEMP = Path(os.environ["RUNNER_TEMP"])
 SETTINGS_NAME = "Settings"
+REGISTRATION_TIMEOUT = 120
 
 
 def isolate_profile():
@@ -44,6 +46,53 @@ def isolate_profile():
     proof.DIAG_DIR = RUNNER_TEMP / "installer-smoke-diagnostics"
 
 
+def product_registrations():
+    return [entry for entry in proof.uninstall_entries() if entry.get("DisplayName") == proof.PRODUCT]
+
+
+def seen_entries():
+    # Names and locations only, for the job log and the evidence file. Never secret values.
+    return [{"DisplayName": e.get("DisplayName"), "DisplayVersion": e.get("DisplayVersion"),
+             "InstallLocation": e.get("InstallLocation"), "hive": e.get("PSParentPath")}
+            for e in proof.uninstall_entries()]
+
+
+def install_preview(installer, evidence):
+    if product_registrations():
+        raise RuntimeError("A registration for the product already exists on this runner; the smoke requires a clean runner")
+    # /S only. The directory is whatever the installer registers; it is read back below, never requested.
+    subprocess.run([str(installer), "/S"], check=True, timeout=proof.TIMEOUTS["installer"], env=proof.clean_env())
+    evidence["installer_exit_code"] = 0
+    registrations = proof.wait_for(
+        lambda: product_registrations() or None,
+        REGISTRATION_TIMEOUT,
+        f"the preview installer to register {proof.PRODUCT}",
+    )
+    if len(registrations) != 1:
+        raise RuntimeError(f"Expected exactly one {proof.PRODUCT} registration after the install, found {len(registrations)}")
+    registration = registrations[0]
+    location = str(registration.get("InstallLocation") or "").strip()
+    if not location or not Path(location).is_dir():
+        raise RuntimeError(f"The registered InstallLocation {location!r} is not an existing directory")
+    proof.INSTALL_DIR = Path(location)
+    return registration
+
+
+def verify_installed_version(exe, version, registration, evidence):
+    if registration.get("DisplayVersion") != version:
+        raise RuntimeError(f"Registered DisplayVersion {registration.get('DisplayVersion')!r} is not {version}")
+    product_version = proof.safe_file_version(exe)
+    if product_version != version:
+        raise RuntimeError(f"Executable ProductVersion {product_version!r} is not {version}")
+    evidence["installed"] = {
+        "registered_install_location": registration.get("InstallLocation"),
+        "registered_display_version": registration.get("DisplayVersion"),
+        "product_version": product_version,
+        "signature_checked": False,
+        "signature_note": "unsigned disposable preview artifact; its signature is not checked or claimed",
+    }
+
+
 def settings_visible():
     window = proof.app_window()
     if window is None:
@@ -56,37 +105,16 @@ def wait_for_settings(description):
     proof.wait_for(settings_visible, proof.TIMEOUTS["window"], description)
 
 
-def verify_registration(exe, version, evidence):
-    registrations = proof.installed_registrations()
-    if len(registrations) != 1:
-        raise RuntimeError(f"Expected one NSIS uninstall registration for the preview install, found {len(registrations)}")
-    registration = registrations[0]
-    location = str(registration.get("InstallLocation") or "").rstrip("\\").lower()
-    if location != str(proof.INSTALL_DIR).rstrip("\\").lower():
-        raise RuntimeError(f"Registered InstallLocation {location!r} is not the smoke install directory")
-    if registration.get("DisplayVersion") != version:
-        raise RuntimeError(f"Registered DisplayVersion {registration.get('DisplayVersion')!r} is not {version}")
-    product_version = proof.safe_file_version(exe)
-    if product_version != version:
-        raise RuntimeError(f"Executable ProductVersion {product_version!r} is not {version}")
-    evidence["installed"] = {
-        "registered_display_version": registration.get("DisplayVersion"),
-        "product_version": product_version,
-        "signature_checked": False,
-        "signature_note": "unsigned disposable preview artifact; its signature is not checked or claimed",
-    }
-
-
 def run_smoke(installer, version, evidence):
-    proof.install(installer)
+    registration = install_preview(installer, evidence)
+    proof.event(evidence, "preview installer registered the product once", location=registration.get("InstallLocation"))
     exe = proof.app_exe()
-    verify_registration(exe, version, evidence)
-    event = proof.event
+    verify_installed_version(exe, version, registration, evidence)
 
     databases_before = proof.app_databases()
     proof.launch(exe)
     wait_for_settings("the Settings control to be visible through UI Automation")
-    event(evidence, "Settings visible through UI Automation on first launch")
+    proof.event(evidence, "Settings visible through UI Automation on first launch")
     created = proof.app_databases() - databases_before
     if len(created) != 1:
         raise RuntimeError(f"Expected the first launch to create exactly one app database, found {len(created)}")
@@ -97,11 +125,11 @@ def run_smoke(installer, version, evidence):
 
     proof.assert_no_app_running("writing the sentinel row")
     evidence["sentinel_row_id"] = proof.seed(database)
-    event(evidence, "wrote the sentinel row while no app process was running")
+    proof.event(evidence, "wrote the sentinel row while no app process was running")
 
     proof.launch(exe)
     wait_for_settings("the Settings control after relaunch")
-    event(evidence, "Settings visible through UI Automation after relaunch")
+    proof.event(evidence, "Settings visible through UI Automation after relaunch")
     if proof.app_databases() != {database}:
         raise RuntimeError(f"Expected the same single database after relaunch, found {sorted(proof.app_databases())}")
     proof.close_app_in_order(evidence, "relaunch")
@@ -136,6 +164,8 @@ def main():
         proof.log("installer smoke passed")
     except Exception as error:
         evidence["error"] = f"{type(error).__name__}: {error}"
+        evidence["uninstall_entries_seen"] = seen_entries()
+        proof.log(f"uninstall entries seen: {json.dumps(evidence['uninstall_entries_seen'], default=str)}")
         proof.collect_diagnostics(evidence)
         try:
             evidence["stopped_after_diagnostics"] = proof.stop_after_failure()

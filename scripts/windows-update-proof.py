@@ -150,6 +150,21 @@ def installed_registrations():
     return ps_json(command)
 
 
+def uninstall_entries():
+    """Every uninstall entry in the current-user and machine hives (both registry views), without a name filter.
+
+    Used to read back what the installer actually registered; never to guess a location.
+    """
+    command = (
+        "Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', "
+        "'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', "
+        "'HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' "
+        "-ErrorAction SilentlyContinue | Where-Object { $_.DisplayName } "
+        "| Select-Object DisplayName, DisplayVersion, InstallLocation, PSParentPath | ConvertTo-Json -Compress"
+    )
+    return ps_json(command)
+
+
 def verify_signature(exe, publisher):
     command = (
         "$s = Get-AuthenticodeSignature -LiteralPath '" + str(exe) + "'; "
