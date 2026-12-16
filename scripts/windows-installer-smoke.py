@@ -5,18 +5,21 @@ It is not a signing check, not an update proof, and not a data-preservation proo
 It installs the NSIS preview artifact the job just built, starts the app exactly as a user would (no debugging
 switch, no listener, no product hook), and drives it only through Windows UI Automation. Steps:
 
-1. Requires a clean runner: no uninstall registration for the product exists before the install.
-2. Runs the installer silently with /S only. The one-click preview installer's directory is not assumed (no /D=).
-   Its APPDATA and LOCALAPPDATA point at isolated folders, so the default per-user location lands there.
-3. Reads back the registration. Exactly one registration whose DisplayName is the product must appear. The install
-   location comes from that registration, and the executable there must report the package version. Zero or more
-   than one registration fails the job, and the job log prints every uninstall entry seen.
-4. Starts the app with no extra arguments. UI Automation must see a control named "Settings" (no silent fallback).
-5. Discovers the database by diffing the isolated app-data folder across the first launch. Closes in order, writes a
+1. Derives the expected identity from the effective configuration (electron-builder productName, the package name,
+   and the package version). Nothing is assumed about which name NSIS writes.
+2. Requires a clean runner: no uninstall registration with an expected name exists before the install.
+3. Snapshots every uninstall entry (both explicit views), the real shell folders, and the installer's file name.
+4. Runs the installer silently with /S only and records its exit code. It waits, bounded, for the installer's own
+   processes and any process running from the per-user Programs folder to finish.
+5. Identifies the installation only from registrations that did not exist in the snapshot, carry an expected name,
+   and carry the built version. Exactly one must exist. Its location must be a directory holding exactly one
+   application executable whose ProductVersion is the built version. Anything else fails; no loose name fallback.
+6. Starts the app with no extra arguments. UI Automation must see a control named "Settings" (no silent fallback).
+7. Discovers the database by diffing the isolated app-data folder across the first launch. Closes in order, writes a
    sentinel row while no app runs, relaunches, waits for "Settings", closes in order, and checks the sentinel row.
 
-The signature is recorded as not checked. Failures capture sanitized diagnostics first (see windows-update-proof.py).
-The harness module is reused so the same launch, shutdown, and diagnostic code is exercised, not a copy of it.
+The signature is recorded as not checked. Failures print and record only the new uninstall entries (sanitized),
+then capture diagnostics, before anything is forcibly stopped. The harness module is reused, not copied.
 """
 import importlib.util
 import json
@@ -35,7 +38,7 @@ REGISTRATION_TIMEOUT = 120
 
 
 def isolate_profile():
-    # Fresh roaming and local app data for this job only; the runner's own profile is never used.
+    # Fresh roaming and local app data for the app. The installer's own default location is reported, not assumed.
     appdata = RUNNER_TEMP / "smoke-appdata"
     localappdata = RUNNER_TEMP / "smoke-localappdata"
     appdata.mkdir(parents=True, exist_ok=True)
@@ -46,63 +49,63 @@ def isolate_profile():
     proof.DIAG_DIR = RUNNER_TEMP / "installer-smoke-diagnostics"
 
 
-def product_registrations():
-    return proof.installed_registrations()
+def install_preview(installer, identity, evidence, state):
+    roots = {name: proof.known_folder(name) for name in ("local_appdata", "program_files", "program_files_x86")}
+    evidence["known_folders"] = roots
+    evidence["environment_local_appdata"] = os.environ.get("LOCALAPPDATA")
+    programs_root = Path(roots["local_appdata"]) / "Programs"
 
-
-def seen_entries():
-    # Product-related entries are listed in full (names, versions, locations, view). Unrelated programs are only counted.
-    # If the registry itself cannot be read, the error is recorded instead of hiding the original failure.
-    try:
-        entries = proof.read_uninstall_entries()
-    except Exception as error:
-        return {"read_error": f"{type(error).__name__}: {error}"}
-    product = proof.PRODUCT.lower()
-    related = [
-        {"view": e["view"], "key": e["key"], "DisplayName": e["DisplayName"],
-         "DisplayVersion": e["DisplayVersion"], "InstallLocation": e["InstallLocation"]}
-        for e in entries
-        if e["DisplayName"] == proof.PRODUCT or product in (e["InstallLocation"] or "").lower()
-    ]
-    return {"total_entries": len(entries), "unrelated_entries_not_listed": len(entries) - len(related), "related": related}
-
-
-def install_preview(installer, evidence):
-    if product_registrations():
+    before = proof.uninstall_snapshot()
+    state["before"] = before
+    if any(entry["DisplayName"] in identity["display_names"] for entry in before.values()):
         raise RuntimeError("A registration for the product already exists on this runner; the smoke requires a clean runner")
-    # /S only. The directory is whatever the installer registers; it is read back below, never requested.
-    subprocess.run([str(installer), "/S"], check=True, timeout=proof.TIMEOUTS["installer"], env=proof.clean_env())
-    evidence["installer_exit_code"] = 0
-    registrations = proof.wait_for(
-        lambda: product_registrations() or None,
-        REGISTRATION_TIMEOUT,
-        f"the preview installer to register {proof.PRODUCT}",
-    )
-    if len(registrations) != 1:
-        raise RuntimeError(f"Expected exactly one {proof.PRODUCT} registration after the install, found {len(registrations)}")
-    registration = registrations[0]
-    if registration["view"] != "current-user":
-        raise RuntimeError(f"The per-user preview registration appeared in the {registration['view']} view")
-    location = str(registration.get("InstallLocation") or "").strip()
-    if not location or not Path(location).is_dir():
-        raise RuntimeError(f"The registered InstallLocation {location!r} is not an existing directory")
-    proof.INSTALL_DIR = Path(location)
-    return registration
+    dirs_before = {name: set(proof.directory_names(path)) for name, path in roots.items()}
 
-
-def verify_installed_version(exe, version, registration, evidence):
-    if registration.get("DisplayVersion") != version:
-        raise RuntimeError(f"Registered DisplayVersion {registration.get('DisplayVersion')!r} is not {version}")
-    product_version = proof.safe_file_version(exe)
-    if product_version != version:
-        raise RuntimeError(f"Executable ProductVersion {product_version!r} is not {version}")
-    evidence["installed"] = {
-        "registered_install_location": registration.get("InstallLocation"),
-        "registered_display_version": registration.get("DisplayVersion"),
-        "product_version": product_version,
-        "signature_checked": False,
-        "signature_note": "unsigned disposable preview artifact; its signature is not checked or claimed",
+    started = proof.now()
+    completed = subprocess.run([str(installer), "/S"], timeout=proof.TIMEOUTS["installer"], env=proof.clean_env(), check=False)
+    evidence["installer"] = {
+        "file": installer.name,
+        "arguments": ["/S"],
+        "exit_code": completed.returncode,
+        "started_at": started,
+        "finished_at": proof.now(),
     }
+    if completed.returncode != 0:
+        raise RuntimeError(f"The preview installer exited with code {completed.returncode}")
+
+    stem = installer.stem
+    last_running = []
+
+    def installer_tree_finished():
+        running = proof.installer_processes(stem, programs_root)
+        if running:
+            last_running[:] = running
+            return None
+        return True
+
+    proof.wait_for(installer_tree_finished, proof.TIMEOUTS["app_exit"], "the installer's processes to finish")
+    evidence["installer_children"] = {
+        "matched_by": ["installer file name", f"Programs folder under {programs_root}"],
+        "still_running_at_last_observation": [{"id": p["Id"], "name": p["ProcessName"]} for p in last_running],
+    }
+
+    dirs_after = {name: set(proof.directory_names(path)) for name, path in roots.items()}
+    evidence["new_directories"] = {name: sorted(dirs_after[name] - dirs_before[name]) for name in roots}
+
+    try:
+        matches = proof.wait_for(
+            lambda: proof.new_registrations(before, identity),
+            REGISTRATION_TIMEOUT,
+            f"a new registration named {identity['display_names']} at version {identity['version']}",
+        )
+    except RuntimeError as error:
+        raise RuntimeError(f"{error}; new uninstall entries since the snapshot: {json.dumps(proof.new_entries_since(before), default=str)}") from error
+
+    exe = proof.verify_new_installation(matches, identity, None, evidence)
+    proof.INSTALL_DIR = exe.parent
+    proof.event(evidence, "identified exactly one new registration for the built version",
+                location=str(exe.parent), executable=exe.name)
+    return exe
 
 
 def settings_visible():
@@ -117,11 +120,8 @@ def wait_for_settings(description):
     proof.wait_for(settings_visible, proof.TIMEOUTS["window"], description)
 
 
-def run_smoke(installer, version, evidence):
-    registration = install_preview(installer, evidence)
-    proof.event(evidence, "preview installer registered the product once", location=registration.get("InstallLocation"))
-    exe = proof.app_exe()
-    verify_installed_version(exe, version, registration, evidence)
+def run_smoke(installer, identity, evidence, state):
+    exe = install_preview(installer, identity, evidence, state)
 
     databases_before = proof.app_databases()
     proof.launch(exe)
@@ -158,26 +158,32 @@ def main():
     if len(installers) != 1:
         raise RuntimeError(f"Expected one preview installer in apps/desktop/release, found {len(installers)}")
     installer = installers[0]
-    version = json.loads(Path("apps/desktop/package.json").read_text(encoding="utf-8"))["version"]
+    identity = proof.expected_identity()
     isolate_profile()
     evidence = {
         "status": "failed",
         "started_at": proof.now(),
         "installer": installer.name,
         "installer_sha256": proof.sha256(installer),
-        "version": version,
+        "identity_derived_from": ["apps/desktop/electron-builder.json productName", "apps/desktop/package.json name and version"],
+        "identity": identity,
         "isolated_profile": True,
         "credentials_in_app_environment": False,
     }
+    state = {}
     evidence_path = Path(os.environ["EVIDENCE_PATH"])
     try:
-        run_smoke(installer, version, evidence)
+        run_smoke(installer, identity, evidence, state)
         evidence["status"] = "passed"
         proof.log("installer smoke passed")
     except Exception as error:
         evidence["error"] = f"{type(error).__name__}: {error}"
-        evidence["uninstall_entries_seen"] = seen_entries()
-        proof.log(f"uninstall entries seen: {json.dumps(evidence['uninstall_entries_seen'], default=str)}")
+        if "before" in state:
+            try:
+                evidence["new_uninstall_entries"] = proof.new_entries_since(state["before"])
+            except Exception as read_error:
+                evidence["new_uninstall_entries_error"] = f"{type(read_error).__name__}: {read_error}"
+            proof.log(f"new uninstall entries since snapshot: {json.dumps(evidence.get('new_uninstall_entries'), default=str)}")
         proof.collect_diagnostics(evidence)
         try:
             evidence["stopped_after_diagnostics"] = proof.stop_after_failure()

@@ -142,7 +142,9 @@ const [releaseDesktop, smoke] = await Promise.all([
 assert.ok(releaseDesktop.includes('permissions:\n  contents: read') && !releaseDesktop.includes('secrets.') && !releaseDesktop.includes('GH_TOKEN'), 'the installer preview must hold read-only scope and no credentials')
 assert.ok(releaseDesktop.includes('python -m pip install pywinauto==0.6.9') && releaseDesktop.includes('python scripts/windows-installer-smoke.py'), 'the preview job must run the pinned UI Automation smoke test')
 assert.ok(!releaseDesktop.includes('--remote-debugging') && !smoke.includes('--remote-debugging') && !smoke.includes('playwright') && !smoke.includes('connect_over_cdp'), 'the installer smoke must use no debugging switch or browser driver')
-assert.ok(smoke.includes('"Settings"') && smoke.includes('sentinel_survived_relaunch') && smoke.includes('"signature_checked": False'), 'the smoke must check Settings, the sentinel after relaunch, and must not claim a signature')
+assert.ok(smoke.includes('"Settings"') && smoke.includes('sentinel_survived_relaunch') && updateHarness.includes('"signature_checked": False'), 'the smoke must check Settings, the sentinel after relaunch, and must not claim a signature')
+assert.ok(smoke.includes('proof.expected_identity()') && smoke.includes('proof.new_registrations') && smoke.includes('proof.verify_new_installation') && !smoke.includes('"/D='), 'the smoke must identify the install from a new registration matched to the derived identity, with no requested directory')
+assert.ok(updateHarness.includes('def expected_identity') && updateHarness.includes('def new_registrations') && updateHarness.includes('def verify_new_installation') && updateHarness.includes('KNOWN_FOLDER_IDS'), 'the identity, new-registration, and shell-folder logic must live in the shared harness')
 assert.ok(smoke.includes('isolate_profile') && smoke.includes('smoke-appdata') && smoke.includes('stop_after_failure'), 'the smoke must run in an isolated profile and stop only after diagnostics')
 assert.ok(!smoke.includes('except Exception:\n        pass') && !smoke.includes('skip'), 'the smoke must never pass by skipping or swallowing a failure')
 

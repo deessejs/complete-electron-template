@@ -22,6 +22,7 @@ Steps (every wait is condition-based with a fixed timeout; nothing sleeps for a 
 Failures: diagnostics are captured first. They never include the database file, credentials, or row contents,
 and logs are redacted and capped. Only after that is anything forcibly stopped, and the stop is recorded.
 """
+import ctypes
 import hashlib
 import json
 import os
@@ -30,7 +31,9 @@ import shutil
 import sqlite3
 import subprocess
 import time
+import uuid
 import winreg
+from ctypes import wintypes
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -203,6 +206,123 @@ def uninstall_entries():
 def installed_registrations():
     """Registrations whose DisplayName is exactly the product name, in any view. Callers require exactly one."""
     return [entry for entry in read_uninstall_entries() if entry["DisplayName"] == PRODUCT]
+
+
+# ---- Identity of the built preview, derived from the effective configuration, never assumed ----
+
+def expected_identity():
+    """What the build should register under: the electron-builder productName and the package name, and the package version.
+
+    NSIS takes the DisplayName from the configuration; the artifact file name comes from the package name. Both are
+    read here so the match is exact against what was configured, and no other name is accepted.
+    """
+    config = json.loads(Path("apps/desktop/electron-builder.json").read_text(encoding="utf-8"))
+    package = json.loads(Path("apps/desktop/package.json").read_text(encoding="utf-8"))
+    product = config.get("productName")
+    name = package.get("name")
+    version = package.get("version")
+    if not product or not name or not version:
+        raise RuntimeError("The effective configuration must name productName, the package name, and a version")
+    return {
+        "product_name": product,
+        "package_name": name,
+        "version": version,
+        "display_names": sorted({product, name}),
+    }
+
+
+def uninstall_snapshot():
+    """Keyed by (view, key) so a before/after comparison can tell a new registration from an existing one."""
+    return {(entry["view"], entry["key"]): entry for entry in read_uninstall_entries()}
+
+
+def registration_summary(entry):
+    # Sanitized: no uninstall command line, no values beyond the three matched fields and the key identity.
+    return {key: entry.get(key) for key in ("view", "key", "DisplayName", "DisplayVersion", "InstallLocation")}
+
+
+def new_registrations(before, identity):
+    """Registrations that did not exist in the snapshot and carry an expected display name and the built version."""
+    created = [entry for key, entry in uninstall_snapshot().items() if key not in before]
+    return [entry for entry in created
+            if entry["DisplayName"] in identity["display_names"] and entry["DisplayVersion"] == identity["version"]] or None
+
+
+def new_entries_since(before):
+    return [registration_summary(entry) for key, entry in uninstall_snapshot().items() if key not in before]
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+
+KNOWN_FOLDER_IDS = {
+    "local_appdata": "F1B32785-6FBA-4FCF-9D55-7B8E7F157091",
+    "program_files": "905E63B6-C1BF-494E-B29C-65B732D3D21A",
+    "program_files_x86": "7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E",
+}
+
+
+def known_folder(name):
+    """The Windows shell location, which the LOCALAPPDATA environment variable does not change."""
+    identifier = uuid.UUID(KNOWN_FOLDER_IDS[name])
+    guid = _GUID(identifier.time_low, identifier.time_mid, identifier.time_hi_version,
+                 (ctypes.c_ubyte * 8)(*identifier.bytes[8:]))
+    raw = ctypes.c_wchar_p()
+    result = ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(raw))
+    if result != 0:
+        raise RuntimeError(f"SHGetKnownFolderPath({name}) failed: HRESULT {result:#x}")
+    try:
+        return raw.value
+    finally:
+        ctypes.windll.ole32.CoTaskMemFree(raw)
+
+
+def directory_names(root):
+    # A missing folder is genuinely absent (empty list). Any other error propagates.
+    root = Path(root)
+    if not root.is_dir():
+        return []
+    return sorted(child.name for child in root.iterdir() if child.is_dir())
+
+
+def installer_processes(stem, programs_root):
+    """Processes still running from the installer's own name or from the per-user Programs folder."""
+    command = (
+        "Get-Process | Where-Object { ($_.ProcessName -eq '" + stem + "') -or ($_.Path -and $_.Path.StartsWith('"
+        + str(programs_root) + "', 'OrdinalIgnoreCase')) } | Select-Object Id, ProcessName | ConvertTo-Json -Compress"
+    )
+    return ps_json(command)
+
+
+def verify_new_installation(matches, identity, expected_location, evidence):
+    """Any ambiguity or missing source fails. Returns the single installed executable."""
+    if len(matches) != 1:
+        raise RuntimeError(f"Expected exactly one new registration for {identity['display_names']} at {identity['version']}, found {len(matches)}")
+    entry = matches[0]
+    if entry["view"] != "current-user":
+        raise RuntimeError(f"The per-user preview registration appeared in the {entry['view']} view")
+    location_text = str(entry.get("InstallLocation") or "").strip()
+    if not location_text:
+        raise RuntimeError("The new registration has no InstallLocation, so the installed copy cannot be identified")
+    location = Path(location_text)
+    if not location.is_dir():
+        raise RuntimeError(f"The registered InstallLocation {location_text!r} is not an existing directory")
+    if expected_location is not None and str(location).rstrip("\\").lower() != str(expected_location).rstrip("\\").lower():
+        raise RuntimeError(f"The registered InstallLocation {location_text!r} is not the expected location")
+    executables = [path for path in location.glob("*.exe") if not path.name.lower().startswith("uninstall")]
+    if len(executables) != 1:
+        raise RuntimeError(f"Expected one application executable in the registered location, found {len(executables)}")
+    product_version = safe_file_version(executables[0])
+    if product_version != identity["version"]:
+        raise RuntimeError(f"Executable ProductVersion {product_version!r} is not {identity['version']}")
+    evidence["identified_installation"] = {
+        "registration": registration_summary(entry),
+        "executable_name": executables[0].name,
+        "product_version": product_version,
+        "signature_checked": False,
+    }
+    return executables[0]
 
 
 def verify_signature(exe, publisher):
