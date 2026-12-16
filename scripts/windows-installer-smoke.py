@@ -37,12 +37,16 @@ RUNNER_TEMP = Path(os.environ["RUNNER_TEMP"])
 SETTINGS_NAME = "Settings"
 
 
-def package_version():
+def package_metadata():
     package = json.loads(Path("apps/desktop/package.json").read_text(encoding="utf-8"))
-    version = package.get("version")
-    if not version:
-        raise RuntimeError("apps/desktop/package.json must declare a version")
-    return version
+    for key in ("name", "version"):
+        if not package.get(key):
+            raise RuntimeError(f"apps/desktop/package.json must declare {key}")
+    return package["name"], package["version"]
+
+
+def package_version():
+    return package_metadata()[1]
 
 
 def isolate_profile():
@@ -62,7 +66,11 @@ def install_preview(installer, identity, evidence, state):
     evidence["known_folders"] = roots
     evidence["environment_local_appdata"] = os.environ.get("LOCALAPPDATA")
     programs_root = Path(roots["local_appdata"]) / "Programs"
-    expected_folder = programs_root / proof.PRODUCT
+    # The per-user install folder is named from the package name (the electron-builder app name), not productName.
+    # The run that produced this rule wrote DisplayIcon and UninstallString under Programs\desktop\ while the
+    # executable is named after productName. Every trusted source must still agree with this folder.
+    expected_folder = programs_root / package_metadata()[0]
+    evidence["expected_install_folder"] = str(expected_folder)
 
     before = proof.uninstall_snapshot()
     state["before"] = before
@@ -172,7 +180,7 @@ def main():
         "started_at": proof.now(),
         "installer": installer.name,
         "installer_sha256": proof.sha256(installer),
-        "identity_derived_from": ["apps/desktop/electron-builder.json productName", "apps/desktop/package.json version"],
+        "identity_derived_from": ["apps/desktop/electron-builder.json productName", "apps/desktop/package.json version and name"],
         "identity": identity,
         "isolated_profile": True,
         "credentials_in_app_environment": False,
