@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+
+const root = new URL('../', import.meta.url)
+const read = (path) => readFile(new URL(path, root), 'utf8')
+const [publisher, releaseWorkflow, versionWorkflow, stage, validate, behaviorWorkflow, defaults] = await Promise.all([
+  read('scripts/publish-desktop.mjs'),
+  read('.github/workflows/publish-desktop.yml'),
+  read('.github/workflows/version-desktop.yml'),
+  read('scripts/stage-desktop-release.mjs'),
+  read('scripts/validate-release-commit.mjs'),
+  read('.github/workflows/release-flow-behavior.yml'),
+  read('scripts/check-generated-defaults.mjs')
+])
+
+// Token and secret scope: the signing job reads secrets but never holds a write token; the staging job holds the write token but never reads secrets.
+const topLevelPermissions = releaseWorkflow.slice(0, releaseWorkflow.indexOf('\nconcurrency:'))
+const buildJob = releaseWorkflow.slice(releaseWorkflow.indexOf('  build-signed-windows:'), releaseWorkflow.indexOf('  stage-release:'))
+const stageJob = releaseWorkflow.slice(releaseWorkflow.indexOf('  stage-release:'))
+assert.ok(topLevelPermissions.includes('permissions: {}'), 'the workflow must grant no token scope at the top level')
+assert.ok(buildJob.includes('contents: read') && !buildJob.includes('contents: write'), 'the signing job must hold read-only contents')
+assert.ok(!buildJob.includes('GITHUB_TOKEN') && !buildJob.includes('GH_TOKEN'), 'the signing job must not receive a GitHub token')
+assert.equal((releaseWorkflow.match(/secrets\.WINDOWS_CERTIFICATE_\w+/g) ?? []).length, 2, 'exactly two signing secrets are referenced')
+assert.ok(releaseWorkflow.match(/secrets\.WINDOWS_CERTIFICATE_\w+/g).every((ref) => buildJob.includes(ref)), 'signing secrets are referenced only by the signing job')
+assert.ok(!stageJob.includes('WINDOWS_CERTIFICATE'), 'the staging job must not receive signing secrets')
+assert.ok(stageJob.includes('contents: write') && stageJob.includes('actions: read'), 'write scope is granted only to the staging job')
+
+// Default-off gate: both jobs require the repository variable, so an unset variable skips every job.
+assert.equal(releaseWorkflow.split("vars.WINDOWS_RELEASE_ENABLED == 'true'").length - 1, 2, 'both jobs must be gated by WINDOWS_RELEASE_ENABLED')
+assert.equal(releaseWorkflow.split('environment: windows-release').length - 1, 2, 'both jobs must wait for windows-release protection')
+assert.ok(!releaseWorkflow.includes('pull_request') && !releaseWorkflow.includes('pull_request_target'), 'publisher must not run for pull requests')
+assert.ok(releaseWorkflow.includes("github.repository != 'deessejs/complete-electron-template'"), 'template repository must never publish')
+assert.ok(stageJob.indexOf('scripts/verify-desktop-signature.ps1') < stageJob.indexOf('scripts/stage-desktop-release.mjs'), 'signature and metadata verification must precede staging')
+assert.ok(buildJob.indexOf('scripts/validate-release-commit.mjs') < buildJob.indexOf('pnpm install') &&
+  buildJob.indexOf('scripts/validate-release-commit.mjs') < buildJob.indexOf('WINDOWS_CERTIFICATE_BASE64'), 'commit validation must precede dependency install and signing')
+assert.ok(/name: Stage immutable assets[\s\S]*?GH_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}[\s\S]*?run: node scripts\/stage-desktop-release\.mjs/.test(stageJob),
+  'the write token must be scoped to the staging step')
+
+// Publisher: signs and never publishes or receives a token.
+assert.ok(publisher.includes('readReleaseConfig') && publisher.includes('PUBLISH_WINDOWS_RELEASE'), 'publisher must require the protected workflow and shared config gate')
+assert.ok(!publisher.includes('GH_TOKEN') && !publisher.includes('gh '), 'the build script must never receive a GitHub token')
+
+// Staging: validates before any write, uses list-based draft lookup, and publishes last.
+assert.ok(!stage.includes('--clobber') && !stage.includes("'gh'") && !stage.includes('gh release'), 'staging must not overwrite or shell out to gh')
+assert.ok(!stage.includes('releases/tags/'), 'staging must not rely on get-release-by-tag, which does not return drafts')
+assert.ok(stage.includes('draft: true') && stage.includes('draft: false'), 'staging must create a draft and publish it')
+assert.ok(stage.indexOf('readReleaseConfig()') < stage.indexOf("method: 'POST'"), 'every validation must run before the first write')
+assert.ok(stage.indexOf("'validate-release-commit.mjs'") < stage.indexOf("method: 'POST'") &&
+  stage.indexOf("'verify-desktop-release.mjs'") < stage.indexOf("method: 'POST'"), 'commit and asset validation must run before the first write')
+assert.ok(stage.indexOf("method: 'PATCH'") > stage.lastIndexOf('assertKnownAssets(assets, files, { complete: true })'), 'publishing must follow full asset verification')
+
+// Commit guard.
+assert.ok(validate.includes('readReleaseConfig') && validate.includes('Only a Changesets version commit'), 'only version commits may start a signed release')
+
+// Version workflow: no token scope at the top level; write only in the Changesets job.
+assert.ok(!versionWorkflow.slice(0, versionWorkflow.indexOf('\nconcurrency:')).includes('write'), 'version workflow top level must be read-only')
+assert.ok(!versionWorkflow.includes('publish:') && versionWorkflow.includes('statuses: write'), 'Changesets may version packages but must not publish')
+
+// Behavior coverage runs as its own single-purpose workflow.
+assert.ok(behaviorWorkflow.includes('node scripts/test-release-flow.mjs') && !behaviorWorkflow.includes('secrets.'), 'behavior tests must run without secrets')
+
+assert.ok(defaults.includes('const updatesEnabled = false') || defaults.includes('unconfigured'), 'generated-project defaults must remain disabled')
+
+console.log('Release-flow contract, token scope, default-off gate, and validation ordering are valid.')

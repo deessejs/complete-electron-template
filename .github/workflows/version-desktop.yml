@@ -1,0 +1,96 @@
+name: Desktop version PR
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-version-pr
+  cancel-in-progress: false
+
+jobs:
+  changesets:
+    if: github.repository != 'deessejs/complete-electron-template'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      pull-request-number: ${{ steps.changesets.outputs.pullRequestNumber }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.16
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Create or update the single Changesets version PR
+        id: changesets
+        uses: changesets/action@v1
+        with:
+          version: pnpm version-packages
+          title: 'chore(release): version desktop app'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  validate-version-pr:
+    needs: changesets
+    if: needs.changesets.outputs.pull-request-number != ''
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - name: Resolve the bot PR head SHA
+        id: pr
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ needs.changesets.outputs.pull-request-number }}
+        run: |
+          sha=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.head.sha')
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.pr.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.16
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Lint desktop app
+        run: pnpm --filter desktop lint
+      - name: Build the app and unsigned Windows NSIS installer
+        run: pnpm --filter desktop release
+      - name: Publish the version PR validation status
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ steps.pr.outputs.sha }}
+          JOB_RESULT: ${{ job.status }}
+        run: |
+          if [[ -z "$HEAD_SHA" ]]; then exit 0; fi
+          state=success
+          description='Desktop lint and Windows NSIS build passed.'
+          if [[ "$JOB_RESULT" != success ]]; then
+            state=failure
+            description='Desktop lint or Windows NSIS build failed.'
+          fi
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
+            -f state="$state" \
+            -f context='Desktop version PR / lint and Windows NSIS build' \
+            -f description="$description"

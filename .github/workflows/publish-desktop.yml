@@ -1,37 +1,42 @@
 name: Publish signed Windows release
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - apps/desktop/package.json
   workflow_dispatch:
     inputs:
-      tag:
-        description: Existing version tag on main, for example v1.2.3
+      source_run_id:
+        description: Previous signed build run ID for a failed staging retry of this exact main commit
         required: true
         type: string
 
-permissions:
-  contents: read
+# Default-off: the workflow does nothing until the repository variable WINDOWS_RELEASE_ENABLED is 'true'.
+# No token scope is granted at the top level; each job declares only what it needs.
+permissions: {}
+
+concurrency:
+  group: desktop-publish-${{ github.repository }}
+  cancel-in-progress: false
 
 jobs:
-  publish:
-    if: github.ref == 'refs/heads/main'
+  build-signed-windows:
+    if: >-
+      github.repository != 'deessejs/complete-electron-template' &&
+      github.ref == 'refs/heads/main' &&
+      vars.WINDOWS_RELEASE_ENABLED == 'true' &&
+      github.event_name == 'push'
     runs-on: windows-latest
     environment: windows-release
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag }}
-          persist-credentials: false
+          ref: ${{ github.sha }}
           fetch-depth: 0
-      - name: Require a versioned tag already on main
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
-        run: |
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          git fetch origin main
-          git merge-base --is-ancestor "$RELEASE_TAG" origin/main
+          persist-credentials: false
       - uses: pnpm/action-setup@v4
         with:
           version: 9.15.0
@@ -39,6 +44,14 @@ jobs:
         with:
           node-version: 22.16
           cache: pnpm
+      - name: Require this exact Changesets version commit and own repository
+        shell: bash
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          node scripts/validate-release-commit.mjs
+          version=$(node -p "require('./apps/desktop/package.json').version")
+          echo "RELEASE_TAG=v$version" >> "$GITHUB_ENV"
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Require protected signing credentials
@@ -54,35 +67,91 @@ jobs:
           [IO.File]::WriteAllBytes($certificatePath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
           "CSC_LINK=$certificatePath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "CSC_KEY_PASSWORD=$env:WINDOWS_CERTIFICATE_PASSWORD" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Build, sign, and publish GitHub Release
+      - name: Build and sign NSIS x64 installer
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PUBLISH_WINDOWS_RELEASE: '1'
-          RELEASE_TAG: ${{ inputs.tag }}
         run: pnpm --filter desktop run release:publish
-      - name: Verify the signed installer and release metadata
+      - name: Verify Authenticode signature and installer metadata
         shell: pwsh
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
         run: |
-          $config = Get-Content apps/desktop/electron-builder.json | ConvertFrom-Json
-          $expectedPublisher = $config.win.publisherName
-          if ([string]::IsNullOrWhiteSpace($expectedPublisher)) { throw 'win.publisherName must be configured.' }
-          $installer = Get-ChildItem apps/desktop/release -Filter '*.exe' | Select-Object -First 1
-          if (-not $installer) { throw 'NSIS installer was not produced.' }
-          $signature = Get-AuthenticodeSignature $installer.FullName
-          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike "*$expectedPublisher*") {
-            throw "Installer signature is invalid or does not match configured publisher: $($signature.Status)"
-          }
-          $metadata = Get-Content apps/desktop/release/latest.yml -Raw
-          if ($metadata -notmatch "(?m)^version: $([regex]::Escape($env:RELEASE_TAG.Substring(1)))$") { throw 'latest.yml version does not match the release tag.' }
-          $assetName = [IO.Path]::GetFileName($installer.FullName)
-          if ($metadata -notmatch [regex]::Escape($assetName)) { throw 'latest.yml does not reference the signed installer.' }
-      - name: Upload immutable assets to a draft, then publish the release
+          ./scripts/verify-desktop-signature.ps1
+          node scripts/verify-desktop-release.mjs
+      - name: Remove the temporary signing certificate
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:CSC_LINK -and (Test-Path -LiteralPath $env:CSC_LINK)) { Remove-Item -LiteralPath $env:CSC_LINK -Force }
+      - name: Retain the signed build for safe staging retries
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-signed-release
+          path: |
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.blockmap
+            apps/desktop/release/latest.yml
+          if-no-files-found: error
+          retention-days: 90
+
+  stage-release:
+    needs: build-signed-windows
+    if: >-
+      always() &&
+      github.repository != 'deessejs/complete-electron-template' &&
+      github.ref == 'refs/heads/main' &&
+      vars.WINDOWS_RELEASE_ENABLED == 'true' &&
+      ((github.event_name == 'push' && needs.build-signed-windows.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && inputs.source_run_id != ''))
+    runs-on: windows-latest
+    environment: windows-release
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.16
+      - name: Validate an earlier signed build for a same-commit retry
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         env:
-          RELEASE_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
         run: |
-          gh release create "$RELEASE_TAG" --draft --verify-tag --title "$RELEASE_TAG" --notes-from-tag
-          gh release upload "$RELEASE_TAG" apps/desktop/release/*.exe apps/desktop/release/*.blockmap apps/desktop/release/latest.yml
-          gh release edit "$RELEASE_TAG" --draft=false
+          [[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]
+          run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}" --jq '[.path,.head_sha,.head_branch,.event]|@tsv')
+          IFS=$'\t' read -r path sha branch event <<< "$run"
+          [[ "$path" == ".github/workflows/publish-desktop.yml" && "$sha" == "$GITHUB_SHA" && "$branch" == "main" ]]
+          [[ "$event" == "push" || "$event" == "workflow_dispatch" ]]
+      - name: Download the signed build from this run
+        if: github.event_name == 'push'
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-signed-release
+          path: apps/desktop/release
+      - name: Download the signed build from the validated source run
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-signed-release
+          path: apps/desktop/release
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify Authenticode signature and installer metadata
+        shell: pwsh
+        run: |
+          ./scripts/verify-desktop-signature.ps1
+          node scripts/verify-desktop-release.mjs
+      - name: Set the release tag from the validated version
+        shell: bash
+        run: |
+          version=$(node -p "require('./apps/desktop/package.json').version")
+          echo "RELEASE_TAG=v$version" >> "$GITHUB_ENV"
+      - name: Stage immutable assets and publish the verified draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/stage-desktop-release.mjs

@@ -1,0 +1,21 @@
+name: Release flow contract
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-release-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.16
+      - name: Verify nonpublishing paths and release fixtures
+        run: node scripts/verify-release-flow-contract.mjs

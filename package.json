@@ -18,10 +18,13 @@
     "outdated:summary": "tsx scripts/outdated.ts",
     "outdated:strict": "tsx scripts/outdated.ts --strict",
     "typecheck:scripts": "tsc -p tsconfig.scripts.json",
+    "changeset": "changeset",
+    "version-packages": "changeset version",
     "ui:add": "cd packages/ui && npx shadcn@4.7.0 add",
     "postinstall": "node node_modules/electron/install.js && pnpm --filter \"./packages/*\" -r build"
   },
   "devDependencies": {
+    "@changesets/cli": "^2.29.8",
     "@electron/rebuild": "^4.0.4",
     "electron": "35.7.5",
     "tsx": "^4.22.4"
