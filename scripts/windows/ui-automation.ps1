@@ -41,9 +41,9 @@ $Root = [System.Windows.Automation.AutomationElement]::RootElement
 $ControlWalker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
 $ButtonName = 'ControlType.Button'
 
-# One raw-view descendants query per element, the same call the known-good pywinauto harness makes
-# (uia_element_info.descendants -> IUIAutomationElement.FindAll(TreeScope_Descendants, TrueCondition)). The control-view
-# walker used before this change listed only the render host pane for the packaged renderer, with no children.
+# One raw-view descendants query per element: IUIAutomationElement.FindAll(TreeScope_Descendants, TrueCondition), the
+# same call the known-good desktop-automation harness on main made. The control-view walker used before this change
+# listed only the render host pane for the packaged renderer, with no children.
 function Get-Descendants($Element) {
   $found = New-Object System.Collections.Generic.List[System.Windows.Automation.AutomationElement]
   $all = $Element.FindAll(
