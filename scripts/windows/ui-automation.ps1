@@ -21,6 +21,8 @@ public static class ProofNative {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
   [DllImport("shell32.dll")] public static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
   [DllImport("ole32.dll")] public static extern void CoTaskMemFree(IntPtr pv);
   public static string KnownFolder(string id) {
@@ -287,8 +289,7 @@ function Op-ClickAt($Request) {
   $state = Get-AppStateByDirectory ([string]$Request.dir)
   if ($null -eq $state -or $null -eq $state.window) { throw 'no app window to click in' }
   $window = $state.window
-  [void][ProofNative]::SetForegroundWindow([IntPtr]::new([int64]$window.Current.NativeWindowHandle))
-  Start-Sleep -Milliseconds 300
+  Set-AppForeground $window
   $rect = $window.Current.BoundingRectangle
   $x = [int]($rect.X + [double]$Request.relX)
   $y = [int]($rect.Y + [double]$Request.relY)
@@ -386,6 +387,23 @@ function Op-ClickButton($Request) {
   @{ clicked = $false }
 }
 
+# Brings the app's own window to the foreground and checks it actually is there before any input is sent. Input is never
+# sent to another application: if the foreground window does not belong to the app's process, this throws.
+function Set-AppForeground($Window) {
+  $handle = [IntPtr]::new([int64]$Window.Current.NativeWindowHandle)
+  $appPid = [uint32]$Window.Current.ProcessId
+  $foregroundPid = [uint32]0
+  for ($attempt = 0; $attempt -lt 10; $attempt++) {
+    [void][ProofNative]::SetForegroundWindow($handle)
+    Start-Sleep -Milliseconds 200
+    $foreground = [ProofNative]::GetForegroundWindow()
+    $foregroundPid = [uint32]0
+    [void][ProofNative]::GetWindowThreadProcessId($foreground, [ref]$foregroundPid)
+    if ($foreground -ne [IntPtr]::Zero -and $foregroundPid -eq $appPid) { return }
+  }
+  throw "the app window is not the foreground window (foreground process id $foregroundPid, app process id $appPid); no input was sent"
+}
+
 function Op-CloseWindow($Request) {
   $window = Get-AppWindow @($Request.pids)
   if ($null -eq $window) { throw 'no app window was found to close' }
@@ -396,13 +414,13 @@ function Op-CloseWindow($Request) {
     if ($element.Current.ControlType.ProgrammaticName -eq $ButtonName -and $element.Current.Name -eq 'Close') { $closeControl = $element; break }
   }
   if ($null -ne $closeControl) {
+    Set-AppForeground $window
     Click-Center $closeControl
     return @{ method = 'close control' }
   }
   # The window itself cannot take UI Automation focus here (the run failed on SetFocus with "Target element cannot
-  # receive focus"); bringing it to the foreground is enough for the keyboard close.
-  [void][ProofNative]::SetForegroundWindow([IntPtr]::new([int64]$window.Current.NativeWindowHandle))
-  Start-Sleep -Milliseconds 300
+  # receive focus"); the verified foreground window is enough for the keyboard close.
+  Set-AppForeground $window
   [System.Windows.Forms.SendKeys]::SendWait('%{F4}')
   @{ method = 'alt-f4 on the focused app window' }
 }
