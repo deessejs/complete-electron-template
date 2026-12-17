@@ -39,7 +39,7 @@ $Root = [System.Windows.Automation.AutomationElement]::RootElement
 $ControlWalker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
 $ButtonName = 'ControlType.Button'
 
-# Tree walking follows the control view one element at a time, the way pywinauto does. A FindAll over the raw view
+# Tree walking follows the control view one element at a time, as the earlier harness did. A FindAll over the raw view
 # did not expose the app's web content.
 function Get-Descendants($Element) {
   $found = New-Object System.Collections.Generic.List[System.Windows.Automation.AutomationElement]
