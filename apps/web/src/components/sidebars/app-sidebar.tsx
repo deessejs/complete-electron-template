@@ -1,6 +1,6 @@
-import { useTranslation } from 'react-i18next'
-import { Link, useMatch } from '@tanstack/react-router'
-import { House, Settings, Zap } from 'lucide-react'
+import { useTranslation } from "react-i18next"
+import { Link, useMatch } from "@tanstack/react-router"
+import { House, Settings, Zap } from "lucide-react"
 import {
   Sidebar,
   SidebarContent,
@@ -12,31 +12,31 @@ import {
   SidebarMenuItem,
   SidebarRail,
   SidebarTrigger,
-} from '@electron-template/ui/components/sidebar'
-import type { LucideIcon } from 'lucide-react'
+} from "@electron-template/ui/components/sidebar"
+import type { LucideIcon } from "lucide-react"
 
 type NavItem = {
-  to: '/' | '/settings'
-  routeId: '/_app/' | '/_app/settings'
+  to: "/" | "/settings"
+  routeId: "/_app/" | "/_app/settings"
   icon: LucideIcon
-  labelKey: 'nav.projects' | 'nav.settings'
-  tooltipKey: 'nav.projects' | 'nav.settings'
+  labelKey: "nav.projects" | "nav.settings"
+  tooltipKey: "nav.projects" | "nav.settings"
 }
 
 export const navItems: Array<NavItem> = [
   {
-    to: '/',
-    routeId: '/_app/',
+    to: "/",
+    routeId: "/_app/",
     icon: House,
-    labelKey: 'nav.projects',
-    tooltipKey: 'nav.projects',
+    labelKey: "nav.projects",
+    tooltipKey: "nav.projects",
   },
   {
-    to: '/settings',
-    routeId: '/_app/settings',
+    to: "/settings",
+    routeId: "/_app/settings",
     icon: Settings,
-    labelKey: 'nav.settings',
-    tooltipKey: 'nav.settings',
+    labelKey: "nav.settings",
+    tooltipKey: "nav.settings",
   },
 ]
 
@@ -47,12 +47,8 @@ function NavItem({ to, routeId, icon: Icon, labelKey, tooltipKey }: NavItem) {
 
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton
-        asChild
-        isActive={isActive}
-        tooltip={t(tooltipKey)}
-      >
-        <Link to={to} aria-current={isActive ? 'page' : undefined}>
+      <SidebarMenuButton asChild isActive={isActive} tooltip={t(tooltipKey)}>
+        <Link to={to} aria-current={isActive ? "page" : undefined}>
           <Icon />
           <span>{t(labelKey)}</span>
         </Link>
@@ -63,10 +59,7 @@ function NavItem({ to, routeId, icon: Icon, labelKey, tooltipKey }: NavItem) {
 
 export function AppSidebar() {
   return (
-    <Sidebar
-      collapsible="icon"
-      className="top-8! h-[calc(100vh-2rem)]!"
-    >
+    <Sidebar collapsible="icon" className="top-8! h-[calc(100vh-2rem)]!">
       <SidebarHeader className="h-12 border-b border-border">
         <div className="flex h-full items-center px-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
           <span className="text-sm font-semibold group-data-[collapsible=icon]:hidden">
@@ -81,7 +74,7 @@ export function AppSidebar() {
         <SidebarGroup>
           <SidebarMenu>
             {navItems
-              .filter((item) => item.to === '/')
+              .filter((item) => item.to === "/")
               .map((item) => (
                 <NavItem key={item.to} {...item} />
               ))}
@@ -90,7 +83,7 @@ export function AppSidebar() {
         <SidebarGroup className="mt-auto">
           <SidebarMenu>
             {navItems
-              .filter((item) => item.to === '/settings')
+              .filter((item) => item.to === "/settings")
               .map((item) => (
                 <NavItem key={item.to} {...item} />
               ))}

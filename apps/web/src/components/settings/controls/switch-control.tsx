@@ -1,6 +1,6 @@
-'use client'
-import { Switch } from '@electron-template/ui/components/switch'
-import type { SettingDefinition } from '@electron-template/api/settings'
+"use client"
+import { Switch } from "@electron-template/ui/components/switch"
+import type { SettingDefinition } from "@electron-template/api/settings"
 
 interface SwitchControlProps {
   entry: SettingDefinition
@@ -12,7 +12,7 @@ interface SwitchControlProps {
 export function SwitchControl({
   value,
   onChange,
-  disabled
+  disabled,
 }: SwitchControlProps) {
   const isChecked = Boolean(value)
 

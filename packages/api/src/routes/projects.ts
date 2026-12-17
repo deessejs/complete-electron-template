@@ -10,7 +10,7 @@ import {
 /**
  * oRPC procedures for the "recent projects" panel in Settings.
  *
- * Closure factory pattern (see packages/api/CLAUDE.md) — the DB handle is
+ * Closure factory pattern (see packages/api/AGENTS.md) — the DB handle is
  * captured once when `createProjectsRoutes(db)` runs and reused by every
  * procedure invocation. No `os.$context` plumbing.
  *

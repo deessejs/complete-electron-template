@@ -7,8 +7,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "lint": "eslint",
-    "format": "prettier --write \"**/*.{ts,tsx,js,jsx}\"",
+    "lint": "pnpm --dir ../.. exec oxlint --config .oxlintrc.json --type-aware apps/web",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -40,7 +39,6 @@
   },
   "devDependencies": {
     "@tanstack/devtools-vite": "^0.7.0",
-    "@tanstack/eslint-config": "^0.4.0",
     "@testing-library/dom": "^10.4.1",
     "@testing-library/react": "^16.3.2",
     "@types/node": "^26.0.0",
@@ -48,8 +46,6 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.0",
     "jsdom": "^29.0.0",
-    "prettier": "^3.8.1",
-    "prettier-plugin-tailwindcss": "^0.8.0",
     "typescript": "^6.0.3",
     "vite": "^8.0.0",
     "vitest": "^4.0.0",

@@ -1,10 +1,14 @@
-import { createHashHistory, createRouter as createTanStackRouter } from "@tanstack/react-router"
+import {
+  createHashHistory,
+  createRouter as createTanStackRouter,
+} from "@tanstack/react-router"
 import { routeTree } from "./routeTree.gen"
 
 export function getRouter() {
   const router = createTanStackRouter({
     routeTree,
-    history: window.location.protocol === 'file:' ? createHashHistory() : undefined,
+    history:
+      window.location.protocol === "file:" ? createHashHistory() : undefined,
 
     scrollRestoration: true,
     defaultPreload: "intent",

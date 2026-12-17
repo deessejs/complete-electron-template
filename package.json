@@ -17,6 +17,9 @@
     "outdated": "pnpm -r outdated",
     "outdated:summary": "tsx scripts/outdated.ts",
     "outdated:strict": "tsx scripts/outdated.ts --strict",
+    "lint": "pnpm -r lint",
+    "format": "oxfmt --config .oxfmtrc.json \"apps/web/**/*.{ts,tsx,js,jsx}\"",
+    "format:check": "oxfmt --config .oxfmtrc.json --check \"apps/web/**/*.{ts,tsx,js,jsx}\"",
     "typecheck:scripts": "tsc -p tsconfig.scripts.json",
     "changeset": "changeset",
     "version-packages": "changeset version",
@@ -27,6 +30,9 @@
     "@changesets/cli": "^2.29.8",
     "@electron/rebuild": "^4.0.4",
     "electron": "35.7.5",
+    "oxfmt": "^0.75.0",
+    "oxlint": "^1.90.0",
+    "oxlint-tsgolint": "^7.0.2005",
     "tsx": "^4.22.4"
   },
   "engines": {

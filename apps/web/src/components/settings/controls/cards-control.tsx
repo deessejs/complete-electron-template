@@ -1,7 +1,7 @@
-'use client'
-import { useTranslation } from 'react-i18next'
-import { cn } from '@electron-template/ui/lib/utils'
-import type { SettingDefinition } from '@electron-template/api/settings'
+"use client"
+import { useTranslation } from "react-i18next"
+import { cn } from "@electron-template/ui/lib/utils"
+import type { SettingDefinition } from "@electron-template/api/settings"
 
 interface CardsControlProps {
   entry: SettingDefinition
@@ -19,7 +19,7 @@ export function CardsControl({
   entry,
   value,
   onChange,
-  disabled
+  disabled,
 }: CardsControlProps) {
   const { t } = useTranslation()
   const options = entry.control.options ?? []
@@ -42,11 +42,11 @@ export function CardsControl({
             disabled={disabled}
             onClick={() => onChange(option.value)}
             className={cn(
-              'flex flex-col items-center justify-center gap-2 rounded-lg p-4 text-sm transition-colors',
-              'border bg-card text-card-foreground',
+              "flex flex-col items-center justify-center gap-2 rounded-lg p-4 text-sm transition-colors",
+              "border bg-card text-card-foreground",
               isSelected
-                ? 'border-2 border-primary bg-primary/5 font-medium'
-                : 'border-border hover:border-primary/50 hover:bg-accent/50'
+                ? "border-2 border-primary bg-primary/5 font-medium"
+                : "border-border hover:border-primary/50 hover:bg-accent/50"
             )}
           >
             <span>{t(option.labelKey)}</span>

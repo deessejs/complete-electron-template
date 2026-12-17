@@ -1,8 +1,9 @@
-# CLAUDE.md
+# AGENTS.md
 
 Always respond in English.
 
-This is a senior-level complete Electron application.
+This is a senior-level complete Electron application. Nested `AGENTS.md` files in
+`packages/api` and `packages/db` add package-level rules.
 
 ## Web Search
 
@@ -35,10 +36,25 @@ Available commands:
 
 ## Documentation Structure
 
+`docs/` is gitignored (see `.gitignore`): these folders are local or live in a
+separate docs repo, not in this tree.
+
 - Internal documentation: `docs/internal/`
 - Learnings: `docs/learnings/`
 - Plans: `docs/plans/`
 - Reports: `docs/reports/`
+
+## Agent Skills
+
+Repo-level agent skills live in `.agents/skills/` (e.g. `github-releases-auto-update`).
+Agent guidance belongs in `AGENTS.md` files and `.agents/`; the repo does not track `.claude/`.
+
+## Electron Security Baseline
+
+- `BrowserWindow` uses `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true` (`apps/desktop/src/main/index.ts`).
+- The preload script is a MessagePort forwarder only; expose nothing else to the renderer.
+- The dev renderer URL must be `http://127.0.0.1:<port>`; the main process rejects other hosts (`apps/desktop/src/main/index.ts`).
+- The packaged renderer runs under an explicit Content-Security-Policy set in the main process.
 
 ## CI/CD Philosophy
 
@@ -46,6 +62,9 @@ Each workflow file performs exactly **one action** (lint, typecheck, build, etc.
 This is intentional: when a CI run fails, agents can immediately identify which
 workflow failed without parsing combined output. It improves debuggability for
 both human and AI agents reviewing failure output.
+
+The generated-project proof (`.github/workflows/generated-project.yml`) checks
+the template output: it must contain `AGENTS.md` and no `CLAUDE.md` or `.claude/`.
 
 ## Tech Stack
 
@@ -74,11 +93,11 @@ both human and AI agents reviewing failure output.
 ### apps/desktop (Electron Desktop App)
 | Tech | Version |
 |------|---------|
-| Electron | 35.0.0 |
+| Electron | 35.7.5 |
 | electron-vite | 5.0.0 |
 | electron-builder | 26.8.1 |
 | TypeScript | 6.0.3 |
-| ESLint | 10.4.0 |
+| Oxlint (root) | 1.98.0 |
 | oRPC Client | 1.14.3 |
 | oRPC Server | 1.14.3 |
 | Zod | 4.4.3 |
@@ -95,7 +114,7 @@ both human and AI agents reviewing failure output.
 | Tech | Version |
 |------|---------|
 | Drizzle ORM | 0.45.2 |
-| better-sqlite3 | 12.10.0 |
+| better-sqlite3 | 12.11.1 |
 | drizzle-kit | 0.31.10 |
 
 ### packages/sdk (Shared SDK — type-only)
@@ -118,8 +137,9 @@ both human and AI agents reviewing failure output.
 | pnpm | 9 (CI) |
 | Vite | 7.3.1 |
 | TypeScript | 6.0.3 |
-| ESLint | 10.4.0 |
-| Vitest | 3.2.4 |
+| Oxlint (root, `.oxlintrc.json`) | 1.98.0 |
+| Oxfmt (root, `.oxfmtrc.json`) | 0.75.0 |
+| Vitest | 4.1.9 |
 
 ## Network Configuration
 
@@ -175,7 +195,6 @@ complete-electron-template/
 │   ├── desktop/                    # Electron desktop app
 │   │   ├── electron.vite.config.ts
 │   │   ├── electron-builder.json
-│   │   ├── eslint.config.js
 │   │   ├── package.json
 │   │   ├── release/                # Release artifacts
 │   │   ├── src/
@@ -194,7 +213,6 @@ complete-electron-template/
 │       │   ├── router.tsx          # Router config
 │       │   ├── routeTree.gen.ts    # Auto-generated route tree
 │       │   └── styles.css          # Entry CSS (@source + globals.css)
-│       ├── eslint.config.mjs
 │       ├── package.json
 │       ├── vite.config.ts
 │       └── tsconfig.json
@@ -205,7 +223,6 @@ complete-electron-template/
 │   │   │   ├── index.ts           # Exports router + types
 │   │   │   └── routes/             # oRPC procedures (system/, users/)
 │   │   ├── drizzle.config.ts
-│   │   ├── eslint.config.js
 │   │   ├── package.json
 │   │   └── tsconfig.json
 │   │
@@ -217,7 +234,6 @@ complete-electron-template/
 │   │   │   └── index.ts           # Public surface
 │   │   ├── drizzle/               # Generated SQL migrations (committed)
 │   │   ├── drizzle.config.ts
-│   │   ├── eslint.config.js
 │   │   ├── package.json
 │   │   └── tsconfig.json
 │   │
@@ -225,7 +241,6 @@ complete-electron-template/
 │   │   ├── src/
 │   │   │   ├── index.ts           # SDK exports
 │   │   │   └── router.ts          # AppRouter type re-export
-│   │   ├── eslint.config.js
 │   │   ├── package.json
 │   │   └── tsconfig.json
 │   │
@@ -237,18 +252,17 @@ complete-electron-template/
 │       │   ├── styles/            # globals.css (@source + theme variables)
 │       │   └── index.ts           # Public surface
 │       ├── components.json
-│       ├── eslint.config.js
 │       ├── package.json
 │       └── tsconfig.json
 │
-├── docs/
+├── docs/                           # gitignored; local or separate docs repo
 │   ├── internal/                  # ADRs (security, ipc-contract, ssr-decision)
 │   ├── learnings/                 # Library notes + agent docs
 │   ├── plans/                      # Migration + upgrade plans
 │   └── reports/                    # Feasibility reports
 │
 ├── .github/
-│   └── workflows/                 # CI workflows (17 total)
+│   └── workflows/                 # CI workflows (one action per file)
 │       ├── build-*.yml             # Build workflows
 │       ├── lint-*.yml              # Lint workflows
 │       ├── typecheck-*.yml         # Typecheck workflows
@@ -256,7 +270,9 @@ complete-electron-template/
 │       ├── release-desktop.yml     # Desktop release
 │       └── test-*.yml              # Integration tests
 │
+├── .oxlintrc.json                  # Oxlint config (lint, all workspaces)
+├── .oxfmtrc.json                   # Oxfmt config (format / format:check, apps/web)
 ├── package.json                    # Root package.json
 ├── pnpm-workspace.yaml             # pnpm workspaces config
-└── CLAUDE.md                       # This file
+└── AGENTS.md                       # This file
 ```

@@ -1,12 +1,12 @@
-import { StrictMode } from 'react'
-import { createRoot } from 'react-dom/client'
-import { RouterProvider } from '@tanstack/react-router'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { I18nextProvider } from 'react-i18next'
-import { Toaster } from 'sonner'
-import { getRouter } from './router'
-import { initORPC } from './lib/orpc'
-import i18n from './i18n'
+import { StrictMode } from "react"
+import { createRoot } from "react-dom/client"
+import { RouterProvider } from "@tanstack/react-router"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { I18nextProvider } from "react-i18next"
+import { Toaster } from "sonner"
+import { getRouter } from "./router"
+import { initORPC } from "./lib/orpc"
+import i18n from "./i18n"
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -14,13 +14,13 @@ const queryClient = new QueryClient({
       // Settings are the source of truth — invalidate on mutation, not on
       // refetch. Other queries can opt in to a shorter staleTime.
       staleTime: 30_000,
-      retry: 1
-    }
-  }
+      retry: 1,
+    },
+  },
 })
 
-const root = document.getElementById('root')
-if (!root) throw new Error('Root element not found')
+const root = document.getElementById("root")
+if (!root) throw new Error("Root element not found")
 
 /**
  * Bootstrap: connect to the main process via MessagePort BEFORE rendering.
@@ -41,8 +41,8 @@ async function bootstrap(): Promise<void> {
   } catch (err) {
     // Bootstrap error: log and continue. Hooks will show error states;
     // the user can still see the UI shell.
-     
-    console.error('[bootstrap] initORPC failed:', err)
+
+    console.error("[bootstrap] initORPC failed:", err)
   }
   // The throw above guarantees `root` is non-null at runtime; the `!` is
   // needed because TS 6's flow analysis doesn't narrow closure captures.

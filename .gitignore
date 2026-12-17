@@ -38,7 +38,7 @@ Thumbs.db
 temp/
 
 # CodeGraph
-.codegraph/.claude/pr-body-f2-settings.md
+.codegraph/
 .claude/pr-body-*.md
 
 # Documentation
