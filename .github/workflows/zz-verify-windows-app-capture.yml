@@ -1,0 +1,139 @@
+name: Ephemeral verification - capture Windows app window
+
+# EPHEMERAL VERIFICATION ONLY. Lives on the verify/windows-app-capture branch and must never be merged.
+# Builds the unsigned NSIS installer, installs it silently as a user would, launches the installed app with no
+# arguments, and captures only the app window from the screen. No product code is changed.
+
+on:
+  push:
+    branches: [verify/windows-app-capture]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.16
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter desktop release
+
+      - name: Install the built installer silently (per-user default, fresh runner profile)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installers = @(Get-ChildItem -Path apps/desktop/release -Filter '*.exe')
+          if ($installers.Count -ne 1) { throw "Expected exactly one installer, found $($installers.Count)." }
+          $installer = $installers[0]
+          "INSTALLER_PATH=$($installer.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $sha = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "INSTALLER_SHA256=$sha" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $p = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Installer exited with $($p.ExitCode)." }
+
+      - name: Start the installed app with no arguments and capture its window
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $config = Get-Content -Raw apps/desktop/electron-builder.json | ConvertFrom-Json
+          $productName = [string]$config.productName
+          $pkg = Get-Content -Raw apps/desktop/package.json | ConvertFrom-Json
+          $exeName = "$productName.exe"
+          $exe = $null
+          $deadline = (Get-Date).AddSeconds(120)
+          while (-not $exe -and (Get-Date) -lt $deadline) {
+            $exe = Get-ChildItem -Path "$env:LOCALAPPDATA\Programs", "$env:ProgramFiles" -Recurse -Depth 2 -Filter $exeName -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch 'uninstall' } | Select-Object -First 1
+            if (-not $exe) { Start-Sleep -Seconds 2 }
+          }
+          if (-not $exe) { throw "Installed $exeName not found." }
+          $installedVersion = $exe.VersionInfo.ProductVersion
+          if ($installedVersion -ne $pkg.version) { throw "Installed version $installedVersion does not match $($pkg.version)." }
+          Write-Host "Launching $($exe.FullName)"
+          $launched = Start-Process -FilePath $exe.FullName -PassThru
+          $base = [System.IO.Path]::GetFileNameWithoutExtension($exe.Name)
+          $proc = $null
+          $deadline = (Get-Date).AddSeconds(120)
+          while (-not $proc -and (Get-Date) -lt $deadline) {
+            $proc = Get-Process -Name $base -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+            if (-not $proc) { Start-Sleep -Milliseconds 500 }
+          }
+          if (-not $proc) { throw 'The installed app never showed a top-level window.' }
+          # Let the renderer finish its first paint and data load before capturing.
+          Start-Sleep -Seconds 20
+
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class CaptureNative {
+            [StructLayout(LayoutKind.Sequential)]
+            public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+            [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out RECT rect, int size);
+          }
+'@
+          $hwnd = $proc.MainWindowHandle
+          [void][CaptureNative]::ShowWindow($hwnd, 9)
+          [void][CaptureNative]::SetForegroundWindow($hwnd)
+          Start-Sleep -Seconds 2
+          $rect = New-Object CaptureNative+RECT
+          $hr = [CaptureNative]::DwmGetWindowAttribute($hwnd, 9, [ref]$rect, [System.Runtime.InteropServices.Marshal]::SizeOf([type][CaptureNative+RECT]))
+          if ($hr -ne 0) { [void][CaptureNative]::GetWindowRect($hwnd, [ref]$rect) }
+          $width = $rect.Right - $rect.Left
+          $height = $rect.Bottom - $rect.Top
+          if ($width -lt 200 -or $height -lt 200) { throw "Window bounds are implausible: ${width}x${height}." }
+
+          $out = Join-Path $env:RUNNER_TEMP 'app-window.png'
+          $bmp = New-Object System.Drawing.Bitmap $width, $height
+          $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+          $gfx.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bmp.Size)
+          # Refuse a blank or single-colour capture: sample a grid and require visible variety.
+          $colours = @{}
+          for ($x = 0; $x -lt $width; $x += [math]::Max(1, [int]($width / 24))) {
+            for ($y = 0; $y -lt $height; $y += [math]::Max(1, [int]($height / 16))) {
+              $colours[$bmp.GetPixel($x, $y).ToArgb()] = $true
+            }
+          }
+          if ($colours.Count -lt 8) { throw "Capture looks blank ($($colours.Count) sampled colours)." }
+          $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
+          $gfx.Dispose(); $bmp.Dispose()
+
+          $os = [System.Environment]::OSVersion.VersionString
+          $provenance = [ordered]@{
+            productName = $productName
+            appVersion = $pkg.version
+            installedVersion = $installedVersion
+            installerSha256 = $env:INSTALLER_SHA256
+            installerPath = [System.IO.Path]::GetFileName($env:INSTALLER_PATH)
+            captureWidth = $width
+            captureHeight = $height
+            captureMethod = 'Win32 DwmGetWindowAttribute extended frame bounds + Graphics.CopyFromScreen of the foreground app window'
+            runnerImage = "$env:ImageOS $env:ImageVersion"
+            osVersion = $os
+            commitSha = $env:GITHUB_SHA
+            runId = $env:GITHUB_RUN_ID
+            profile = 'fresh GitHub-hosted runner, no prior app data'
+          }
+          $provenance | ConvertTo-Json | Out-File -FilePath (Join-Path $env:RUNNER_TEMP 'app-window-provenance.json') -Encoding utf8
+          Stop-Process -Id $launched.Id -Force -ErrorAction SilentlyContinue
+
+      - name: Retain the captured window and provenance
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-app-default-screen
+          path: |
+            ${{ runner.temp }}/app-window.png
+            ${{ runner.temp }}/app-window-provenance.json
+          if-no-files-found: error
+          retention-days: 7
