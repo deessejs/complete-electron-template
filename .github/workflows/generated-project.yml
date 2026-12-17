@@ -42,6 +42,10 @@ jobs:
           test -f scripts/verify-desktop-signature.ps1
           test -f scripts/check-generated-defaults.mjs
           test -f scripts/verify-release-flow-contract.mjs
+          test -f AGENTS.md
+          test ! -e CLAUDE.md
+          test ! -e .claude
+          test -z "$(find . -name node_modules -prune -o \( -name CLAUDE.md -o -name .claude \) -print)"
           test -d node_modules
           node scripts/check-generated-defaults.mjs
           node scripts/verify-release-flow-contract.mjs

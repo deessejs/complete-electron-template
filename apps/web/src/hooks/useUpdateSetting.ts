@@ -9,7 +9,7 @@ export function useUpdateSetting() {
   return useMutation({
     mutationFn: ({ key, value }: { key: string; value: unknown }) =>
       // TypeScript 6 has known friction with oRPC client types — see
-      // apps/web/src/lib/orpc.ts:24 and packages/api/CLAUDE.md for context.
+      // apps/web/src/lib/orpc.ts:24 and packages/api/AGENTS.md for context.
 
       (getORPCClient() as any).updateSetting({ key, value }),
     onMutate: async ({ key, value }) => {

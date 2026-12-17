@@ -33,6 +33,7 @@
     "docs/**",
     "CHANGELOG.md",
     "CLAUDE.md",
+    "**/CLAUDE.md",
     "CONTRIBUTING.md",
     "**/node_modules/**",
     "**/dist/**",

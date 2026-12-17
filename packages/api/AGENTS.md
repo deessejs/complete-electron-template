@@ -1,4 +1,4 @@
-# CLAUDE.md — `@electron-template/api`
+# AGENTS.md — `@electron-template/api`
 
 oRPC server router for the Electron template. Wires typed procedures to the
 SQLite DB via a closure-based factory pattern.
@@ -18,9 +18,8 @@ configuration module (used by both the main process to build the
 electron-store schema and the renderer to auto-generate the settings UI).
 The module is Drizzle-free and tree-shakes correctly, so the renderer can
 import values (not just types) from it. The main entry remains
-renderer-forbidden. Rationale:
-`.claude/agent-memory/tech-lead/project/project-f2-settings-architecture.md`
-(D2: registry in `packages/api/src/settings/` via sub-path).
+renderer-forbidden. Rationale: the registry lives in `packages/api/src/settings/` and is
+exposed via this sub-path (decision D2).
 
 ## Architecture at a glance
 

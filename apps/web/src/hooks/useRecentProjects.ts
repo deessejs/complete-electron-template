@@ -9,7 +9,7 @@ import { getORPCClient } from "@/lib/orpc"
  *
  * The `as any` cast on the client is the established workaround for the
  * TS 6 / oRPC client type friction (see apps/web/src/lib/orpc.ts:24 and
- * packages/api/CLAUDE.md for context).
+ * packages/api/AGENTS.md for context).
  */
 export function useRecentProjects(limit = 10) {
   return useQuery({
