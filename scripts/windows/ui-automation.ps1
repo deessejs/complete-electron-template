@@ -41,21 +41,15 @@ $Root = [System.Windows.Automation.AutomationElement]::RootElement
 $ControlWalker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
 $ButtonName = 'ControlType.Button'
 
-# Tree walking follows the control view one element at a time, as the earlier harness did. A FindAll over the raw view
-# did not expose the app's web content.
+# One raw-view descendants query per element, the same call the known-good pywinauto harness makes
+# (uia_element_info.descendants -> IUIAutomationElement.FindAll(TreeScope_Descendants, TrueCondition)). The control-view
+# walker used before this change listed only the render host pane for the packaged renderer, with no children.
 function Get-Descendants($Element) {
   $found = New-Object System.Collections.Generic.List[System.Windows.Automation.AutomationElement]
-  $stack = New-Object System.Collections.Generic.Stack[System.Windows.Automation.AutomationElement]
-  $stack.Push($Element)
-  while ($stack.Count -gt 0) {
-    $current = $stack.Pop()
-    $child = $ControlWalker.GetFirstChild($current)
-    while ($null -ne $child) {
-      $found.Add($child)
-      $stack.Push($child)
-      $child = $ControlWalker.GetNextSibling($child)
-    }
-  }
+  $all = $Element.FindAll(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    [System.Windows.Automation.Condition]::TrueCondition)
+  for ($i = 0; $i -lt $all.Count; $i++) { $found.Add($all[$i]) }
   return ,$found
 }
 
