@@ -48,7 +48,7 @@ jobs:
             $code = $LASTEXITCODE
             Write-Host "tag probe v$version exit=$code"
             if ($code -eq 0) { throw "The tag v$version already exists; refusing to overwrite it." }
-            if ($probe -notmatch 'HTTP 404') { throw "Unexpected answer while checking v$version: $probe" }
+            if ($probe -notmatch 'HTTP 404') { throw "Unexpected answer while checking v${version}: $probe" }
           }
           Add-Content -Path $env:GITHUB_ENV -Value "V1_VERSION=$($request.v1)"
           Add-Content -Path $env:GITHUB_ENV -Value "V2_VERSION=$($request.v2)"
