@@ -6,7 +6,7 @@ export function useSettings() {
     queryKey: ["settings"],
     queryFn: () =>
       // TypeScript 6 has known friction with oRPC client types — see
-      // apps/web/src/lib/orpc.ts:24 and packages/api/CLAUDE.md for context.
+      // apps/web/src/lib/orpc.ts:24 and packages/api/AGENTS.md for context.
 
       (getORPCClient() as any).getSettings({ keys: undefined }),
     staleTime: Infinity,

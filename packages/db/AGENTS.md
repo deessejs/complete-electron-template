@@ -1,4 +1,4 @@
-# CLAUDE.md — `@electron-template/db`
+# AGENTS.md — `@electron-template/db`
 
 Database layer for the Electron template. Wraps Drizzle ORM + better-sqlite3
 into a factory-style API with auto-migrations and a clean lifecycle.
