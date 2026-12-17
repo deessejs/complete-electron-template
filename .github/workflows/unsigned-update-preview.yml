@@ -109,7 +109,9 @@ jobs:
           }
           if (-not $answered) { throw 'The loopback feed did not answer.' }
           $latest = Invoke-WebRequest -UseBasicParsing -Uri "$($env:FEED_URL)latest.yml"
-          if ($latest.Content -notmatch "version: $([regex]::Escape($env:V2_VERSION))") { throw 'The feed does not advertise v2.' }
+          # The server sends .yml as application/octet-stream, so the body can arrive as bytes.
+          $body = if ($latest.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($latest.Content) } else { [string]$latest.Content }
+          if ($body -notmatch "(?m)^version: $([regex]::Escape($env:V2_VERSION))\s*$") { throw 'The feed does not advertise v2.' }
       - name: Run the update proof in unsigned preview mode
         shell: pwsh
         env:
