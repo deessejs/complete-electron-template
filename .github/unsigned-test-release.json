@@ -1,7 +1,0 @@
-{
-  "publish": true,
-  "confirm": "PUBLISH-UNSIGNED-TEST-PRERELEASE",
-  "v1": "0.2.3-test.3",
-  "v2": "0.2.4-test.4",
-  "attempt": 6
-}

@@ -15,7 +15,7 @@ import { updateTarget } from './update-target.js'
 const updatesEnabled = updateTarget.enabled
 const updateOwner = updateTarget.owner
 const updateRepo = updateTarget.repo
-// Set only by the unsigned update preview build (see scripts/prepare-unsigned-update-preview.mjs). It must be an
+// Reserved for CI-prepared test builds; the committed default leaves it unset. It must be an
 // http loopback feed on 127.0.0.1. Any other value fails closed, and the signed GitHub feed is never replaced.
 const previewFeedUrl = updateTarget.feedUrl ?? ''
 
