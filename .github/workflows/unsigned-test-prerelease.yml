@@ -50,6 +50,8 @@ jobs:
             if ($code -eq 0) { throw "The tag v$version already exists; refusing to overwrite it." }
             if (-not (($probe | Out-String) -match 'HTTP 404')) { throw "Unexpected answer while checking v${version}: $probe" }
           }
+          # The expected 404 must not leak into this step's exit status.
+          $global:LASTEXITCODE = 0
           Add-Content -Path $env:GITHUB_ENV -Value "V1_VERSION=$($request.v1)"
           Add-Content -Path $env:GITHUB_ENV -Value "V2_VERSION=$($request.v2)"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "v1_tag=v$($request.v1)"
