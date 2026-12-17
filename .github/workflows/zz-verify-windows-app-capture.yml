@@ -56,7 +56,7 @@ jobs:
           }
           if (-not $exe) { throw "Installed $exeName not found." }
           $installedVersion = $exe.VersionInfo.ProductVersion
-          if ($installedVersion -ne $pkg.version) { throw "Installed version $installedVersion does not match $($pkg.version)." }
+          if ($installedVersion -notmatch ('^' + [regex]::Escape($pkg.version) + '(\.0)*$')) { throw "Installed version $installedVersion does not match $($pkg.version)." }
           Write-Host "Launching $($exe.FullName)"
           $launched = Start-Process -FilePath $exe.FullName -PassThru
           $base = [System.IO.Path]::GetFileNameWithoutExtension($exe.Name)
