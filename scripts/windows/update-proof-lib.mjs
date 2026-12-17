@@ -83,7 +83,9 @@ export async function waitFor(predicate, timeoutSeconds, description, intervalMs
 
 // `timeoutSeconds` bounds one helper call. Waits inside the helper pass their own timeout plus a margin.
 export function runWindows(request, timeoutSeconds = 120) {
-  const result = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT_PATH], {
+  // -MTA: the UI Automation client runs in a multithreaded apartment, as the known-good Python client did. Windows
+  // PowerShell defaults to a single-threaded apartment.
+  const result = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-MTA', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT_PATH], {
     input: JSON.stringify(request),
     encoding: 'utf8',
     timeout: timeoutSeconds * 1000,
