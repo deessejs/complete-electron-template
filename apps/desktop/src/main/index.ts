@@ -115,6 +115,8 @@ function startUpdater() {
   if (!updatesEnabled || !app.isPackaged || process.platform !== 'win32' || process.arch !== 'x64' || feed === null) return
 
   autoUpdater.setFeedURL(feed)
+  // Only the explicit unsigned test-prerelease build sets allowPrerelease; every other build keeps the updater default.
+  if (updateTarget.allowPrerelease === true) autoUpdater.allowPrerelease = true
   autoUpdater.autoDownload = false
   autoUpdater.autoInstallOnAppQuit = false
   updateState = { enabled: true, status: 'idle' }

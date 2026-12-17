@@ -170,4 +170,10 @@ assert.ok(updateHarness.includes('Set exactly one mode') && updateHarness.includ
 assert.ok(mainProcess.includes("url.hostname === '127.0.0.1'") && mainProcess.includes("provider: 'github', owner: updateOwner, repo: updateRepo") && mainProcess.includes('if (previewFeedUrl !== \'\') {'), 'the main process must use the GitHub feed unless a loopback preview feed is set, and never replace the signed feed otherwise')
 assert.ok(updateProof.includes('WINDOWS_PUBLISHER_NAME') && updateProof.includes('verify-desktop-signature.ps1') && !unsignedPreview.includes('WINDOWS_PUBLISHER_NAME:'), 'the signed proof keeps its publisher requirement and signature check; the unsigned preview never sets one')
 
+// Unsigned test prereleases: explicit test versions only, never Latest, no secrets, and the proof selects only its own tags.
+const unsignedTest = await read('.github/workflows/unsigned-test-prerelease.yml')
+assert.ok(unsignedTest.includes('make_latest=false') && !unsignedTest.includes('make_latest=true') && unsignedTest.includes('-F prerelease=true'), 'the test prereleases must never be marked Latest')
+assert.ok(!unsignedTest.includes('secrets.') && !unsignedTest.includes('WINDOWS_CERTIFICATE') && !unsignedTest.includes('WINDOWS_PUBLISHER_NAME:'), 'the test prerelease workflow must use no secrets and no signing configuration')
+assert.ok(unsignedTest.includes("-test\\.\\d+$'") && unsignedTest.includes("git/ref/tags/v$version") && unsignedTest.includes('refusing to overwrite'), 'the test versions must be explicit and existing tags must never be overwritten')
+
 console.log('Release-flow contract, token scope, default-off gate, and validation ordering are valid.')

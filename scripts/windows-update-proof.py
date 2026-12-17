@@ -268,6 +268,8 @@ def same_version(file_version, version):
         return False
     if file_version == version:
         return True
+    # A prerelease version (for example 0.2.2-test.2) has no four-part Windows form; its numeric core must match.
+    version = version.split("-", 1)[0]
     left, right = file_version.split("."), version.split(".")
     if not all(part.isdigit() for part in left + right) or max(len(left), len(right)) > 4:
         return False
@@ -708,10 +710,21 @@ def run_proof(evidence):
     if unsigned == (publisher is not None):
         raise RuntimeError("Set exactly one mode: WINDOWS_PUBLISHER_NAME for the signed proof, or UNSIGNED_PREVIEW=1 for the unsigned preview")
     if unsigned:
-        feed = os.environ.get("FEED_URL", "")
-        if not feed.startswith("http://127.0.0.1:"):
-            raise RuntimeError("The unsigned preview requires a loopback feed URL on 127.0.0.1")
+        # Two explicit feeds only: the disposable loopback feed, or the template's GitHub Releases for test prereleases.
+        feed_mode = os.environ.get("UPDATE_FEED", "loopback")
+        if feed_mode == "loopback":
+            feed = os.environ.get("FEED_URL", "")
+            if not feed.startswith("http://127.0.0.1:"):
+                raise RuntimeError("The unsigned preview requires a loopback feed URL on 127.0.0.1")
+        elif feed_mode == "github-test-prerelease":
+            for tag in (os.environ["V1_TAG"], os.environ["V2_TAG"]):
+                if not re.fullmatch(r"v\d+\.\d+\.\d+-test\.\d+", tag):
+                    raise RuntimeError(f"{tag} is not an explicit test prerelease tag")
+            feed = "https://github.com/deessejs/complete-electron-template/releases"
+        else:
+            raise RuntimeError(f"Unknown UPDATE_FEED mode: {feed_mode}")
         evidence["build_kind"] = "unsigned-preview"
+        evidence["update_feed"] = feed_mode
         evidence["feed_url"] = feed
     else:
         evidence["build_kind"] = "signed"
