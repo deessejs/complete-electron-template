@@ -479,7 +479,15 @@ def wait_for_text(text, timeout, description):
         if window is not None and normalize(text) in page_text(window):
             return window
         return None
-    return wait_for(visible, timeout, description)
+    try:
+        return wait_for(visible, timeout, description)
+    except RuntimeError as error:
+        # Observation only: the visible text at the timeout and the app's own console output, sanitized.
+        try:
+            shown = sanitize(page_text(app_window()))[-600:] if app_window() is not None else "no app window"
+        except Exception as read_error:
+            shown = f"unavailable: {type(read_error).__name__}"
+        raise RuntimeError(f"{error}; visible text at the timeout: {shown!r}; app output tail: {stdio_tail()!r}") from error
 
 
 def click_button(name, timeout):
