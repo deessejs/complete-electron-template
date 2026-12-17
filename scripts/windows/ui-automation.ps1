@@ -1,0 +1,252 @@
+# Windows-native helper for the CI harnesses (scripts/windows-installer-smoke.mjs, scripts/windows-update-proof.mjs,
+# scripts/test-windows-registry-enumeration.mjs). Runs only on the Windows runner.
+#
+# Reads one JSON request from stdin, writes one JSON result to stdout, and exits 1 with the message on stderr when an
+# operation cannot be completed. Nothing reads a registry value as a command: values are returned as text and parsed
+# by the Node harness. Every operation is read-only except the two fixture operations, which can only create and
+# delete keys under the CI fixture name pattern below.
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ProofNative {
+  [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("shell32.dll")] public static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
+  [DllImport("ole32.dll")] public static extern void CoTaskMemFree(IntPtr pv);
+  public static string KnownFolder(string id) {
+    Guid g = new Guid(id);
+    IntPtr p;
+    int hr = SHGetKnownFolderPath(ref g, 0, IntPtr.Zero, out p);
+    if (hr != 0) throw new System.ComponentModel.Win32Exception(hr);
+    try { return Marshal.PtrToStringUni(p); } finally { CoTaskMemFree(p); }
+  }
+}
+'@
+
+$UninstallPath = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+$FixturePattern = '^SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ci-fixture-[a-z-]+-[0-9a-f]{32}$'
+$Root = [System.Windows.Automation.AutomationElement]::RootElement
+$AnyCondition = [System.Windows.Automation.Condition]::TrueCondition
+$ChildrenScope = [System.Windows.Automation.TreeScope]::Children
+$DescendantsScope = [System.Windows.Automation.TreeScope]::Descendants
+$ButtonName = 'ControlType.Button'
+
+function Get-AppWindow([object[]]$ProcessIds) {
+  foreach ($window in $Root.FindAll($ChildrenScope, $AnyCondition)) {
+    if ($ProcessIds -contains $window.Current.ProcessId) { return $window }
+  }
+  return $null
+}
+
+function Get-TopLevelWindows([object[]]$ProcessIds) {
+  $list = @()
+  foreach ($window in $Root.FindAll($ChildrenScope, $AnyCondition)) {
+    if ($ProcessIds -contains $window.Current.ProcessId) {
+      $list += [pscustomobject]@{
+        title = [string]$window.Current.Name
+        class = [string]$window.Current.ClassName
+        pid = [int]$window.Current.ProcessId
+      }
+    }
+  }
+  return ,$list
+}
+
+function Get-StringValue($Key, [string]$Name) {
+  $value = $Key.GetValue($Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+  if ($value -is [string]) { return $value }
+  return $null
+}
+
+function Click-Center($Element) {
+  $rect = $Element.Current.BoundingRectangle
+  [void][ProofNative]::SetCursorPos([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2))
+  [ProofNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+  [ProofNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+}
+
+function Op-KnownFolder($Request) {
+  @{ path = [ProofNative]::KnownFolder([string]$Request.guid) }
+}
+
+function Op-UninstallEntries($Request) {
+  $views = @(
+    @{ view = 'current-user'; hive = [Microsoft.Win32.RegistryHive]::CurrentUser; registryView = [Microsoft.Win32.RegistryView]::Default },
+    @{ view = 'machine-64'; hive = [Microsoft.Win32.RegistryHive]::LocalMachine; registryView = [Microsoft.Win32.RegistryView]::Registry64 },
+    @{ view = 'machine-32'; hive = [Microsoft.Win32.RegistryHive]::LocalMachine; registryView = [Microsoft.Win32.RegistryView]::Registry32 }
+  )
+  $entries = @()
+  foreach ($item in $views) {
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($item.hive, $item.registryView)
+    try {
+      $root = $base.OpenSubKey($UninstallPath, $false)
+      if ($null -eq $root) { continue }
+      try {
+        foreach ($name in $root.GetSubKeyNames()) {
+          $child = $root.OpenSubKey($name, $false)
+          if ($null -eq $child) { throw "Cannot read the $($item.view) uninstall entry $name" }
+          try {
+            $entries += [pscustomobject]@{
+              view = $item.view
+              key = $name
+              DisplayName = (Get-StringValue $child 'DisplayName')
+              DisplayVersion = (Get-StringValue $child 'DisplayVersion')
+              InstallLocation = (Get-StringValue $child 'InstallLocation')
+              DisplayIcon = (Get-StringValue $child 'DisplayIcon')
+              UninstallString = (Get-StringValue $child 'UninstallString')
+            }
+          } finally { $child.Close() }
+        }
+      } finally { $root.Close() }
+    } finally { $base.Close() }
+  }
+  @{ entries = @($entries) }
+}
+
+function Op-FileVersion($Request) {
+  try {
+    $version = (Get-Item -LiteralPath ([string]$Request.path) -ErrorAction Stop).VersionInfo.ProductVersion
+    @{ version = [string]$version }
+  } catch {
+    @{ version = $null }
+  }
+}
+
+function Op-Signature($Request) {
+  $signature = Get-AuthenticodeSignature -LiteralPath ([string]$Request.path)
+  $subject = $null
+  if ($signature.SignerCertificate) { $subject = [string]$signature.SignerCertificate.Subject }
+  @{ Status = [string]$signature.Status; Subject = $subject }
+}
+
+function Op-ProcessesUnder($Request) {
+  $dir = [string]$Request.dir
+  # An empty folder would match every process path; refuse rather than match the whole machine.
+  if ([string]::IsNullOrWhiteSpace($dir)) { throw 'refusing to match processes with an empty install folder' }
+  @{ processes = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($dir, 'OrdinalIgnoreCase') } | Select-Object Id, ProcessName) }
+}
+
+function Op-ProcessesInstaller($Request) {
+  $stem = [string]$Request.stem
+  $programsRoot = [string]$Request.programsRoot
+  @{ processes = @(Get-Process | Where-Object { ($_.ProcessName -eq $stem) -or ($_.Path -and $_.Path.StartsWith($programsRoot, 'OrdinalIgnoreCase')) } | Select-Object Id, ProcessName) }
+}
+
+function Op-ProcessesNamed($Request) {
+  @{ processes = @(Get-Process -Name ([string]$Request.name) -ErrorAction SilentlyContinue | Select-Object Id, ProcessName) }
+}
+
+function Op-WindowState($Request) {
+  $pids = @($Request.pids)
+  if ($pids.Count -eq 0) { return @{ found = $false; windows = @(); names = @() } }
+  $windows = Get-TopLevelWindows $pids
+  $window = Get-AppWindow $pids
+  if ($null -eq $window) { return @{ found = $false; windows = $windows; names = @() } }
+  $names = @()
+  foreach ($element in $window.FindAll($DescendantsScope, $AnyCondition)) { $names += [string]$element.Current.Name }
+  $handle = [IntPtr]::new([int64]$window.Current.NativeWindowHandle)
+  @{
+    found = $true
+    handle = [int64]$window.Current.NativeWindowHandle
+    hung = [ProofNative]::IsHungAppWindow($handle)
+    names = @($names)
+    windows = $windows
+  }
+}
+
+function Op-Hung($Request) {
+  @{ hung = [ProofNative]::IsHungAppWindow([IntPtr]::new([int64]$Request.handle)) }
+}
+
+function Op-ClickButton($Request) {
+  $window = Get-AppWindow @($Request.pids)
+  if ($null -eq $window) { return @{ clicked = $false } }
+  $name = [string]$Request.name
+  foreach ($element in $window.FindAll($DescendantsScope, $AnyCondition)) {
+    if ($element.Current.ControlType.ProgrammaticName -eq $ButtonName -and $element.Current.Name -eq $name) {
+      $element.SetFocus()
+      Click-Center $element
+      return @{ clicked = $true }
+    }
+  }
+  @{ clicked = $false }
+}
+
+function Op-CloseWindow($Request) {
+  $window = Get-AppWindow @($Request.pids)
+  if ($null -eq $window) { throw 'no app window was found to close' }
+  # A user closes the window: its Close caption control when UI Automation exposes one, otherwise Alt+F4 sent to the
+  # focused app window. A close request sent to the process was observed not to close this window.
+  $closeControl = $null
+  foreach ($element in $window.FindAll($DescendantsScope, $AnyCondition)) {
+    if ($element.Current.ControlType.ProgrammaticName -eq $ButtonName -and $element.Current.Name -eq 'Close') { $closeControl = $element; break }
+  }
+  if ($null -ne $closeControl) {
+    Click-Center $closeControl
+    return @{ method = 'close control' }
+  }
+  [void][ProofNative]::SetForegroundWindow([IntPtr]::new([int64]$window.Current.NativeWindowHandle))
+  $window.SetFocus()
+  [System.Windows.Forms.SendKeys]::SendWait('%{F4}')
+  @{ method = 'alt-f4 on the focused app window' }
+}
+
+function Op-FixtureCreate($Request) {
+  if ([string]$Request.key -notmatch $FixturePattern) { throw 'refusing to write outside the CI fixture namespace' }
+  $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey([string]$Request.key)
+  try {
+    foreach ($property in $Request.values.PSObject.Properties) {
+      $key.SetValue($property.Name, [string]$property.Value, [Microsoft.Win32.RegistryValueKind]::String)
+    }
+  } finally { $key.Close() }
+  @{ created = $true }
+}
+
+function Op-FixtureDelete($Request) {
+  $path = [string]$Request.key
+  if ($path -notmatch $FixturePattern) { throw 'refusing to delete outside the CI fixture namespace' }
+  $separator = $path.LastIndexOf('\')
+  $parentPath = $path.Substring(0, $separator)
+  $leaf = $path.Substring($separator + 1)
+  $parent = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($parentPath, $true)
+  if ($null -eq $parent) { throw 'fixture parent key is missing' }
+  try {
+    if ($parent.GetSubKeyNames() -contains $leaf) { $parent.DeleteSubKey($leaf) }
+    if ($null -ne $parent.OpenSubKey($leaf, $false)) { throw 'a fixture key was not removed' }
+  } finally { $parent.Close() }
+  @{ deleted = $true }
+}
+
+try {
+  $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+  $result = switch ([string]$request.op) {
+    'known-folder' { Op-KnownFolder $request }
+    'uninstall-entries' { Op-UninstallEntries $request }
+    'file-version' { Op-FileVersion $request }
+    'signature' { Op-Signature $request }
+    'processes-under' { Op-ProcessesUnder $request }
+    'processes-installer' { Op-ProcessesInstaller $request }
+    'processes-named' { Op-ProcessesNamed $request }
+    'window-state' { Op-WindowState $request }
+    'hung' { Op-Hung $request }
+    'click-button' { Op-ClickButton $request }
+    'close-window' { Op-CloseWindow $request }
+    'fixture-create' { Op-FixtureCreate $request }
+    'fixture-delete' { Op-FixtureDelete $request }
+    default { throw "unknown operation: $($request.op)" }
+  }
+  ConvertTo-Json -InputObject $result -Depth 8 -Compress
+} catch {
+  [Console]::Error.WriteLine($_.Exception.Message)
+  exit 1
+}
