@@ -225,7 +225,9 @@ function Op-Observe($Request) {
     try {
       $acc = $null
       $iid = [Guid]'618736E0-3C3D-11CF-810C-00AA00389B71'
-      $hr = [ProofMsaa]::AccessibleObjectFromWindow([IntPtr]::new($handle), 0xFFFFFFFC, [ref]$iid, [ref]$acc)
+      # OBJID_CLIENT is 0xFFFFFFFC, an unsigned value: write it as [uint32] so PowerShell does not read it as -4.
+      $objIdClient = [uint32]4294967292
+      $hr = [ProofMsaa]::AccessibleObjectFromWindow([IntPtr]::new($handle), $objIdClient, [ref]$iid, [ref]$acc)
       if ($hr -ne 0 -or $null -eq $acc) { $msaa += @{ handle = $handle; error = "AccessibleObjectFromWindow hr=$hr" }; continue }
       $budget = @{ left = 300 }
       $nodes = Read-MsaaNode $acc 0 $budget
