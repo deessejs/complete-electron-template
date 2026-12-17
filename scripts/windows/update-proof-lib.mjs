@@ -389,9 +389,23 @@ export function pageText(state) {
 
 // Waits inside one helper process (see wait-text in ui-automation.ps1). match 'name' needs an element whose exact name
 // is the text; match 'text' needs the text inside the window's visible text. Failure reports what was visible.
+// Failure evidence: a screenshot of the app window and the UI Automation elements visible at that moment. Written into
+// the diagnostics folder; never fails the harness itself.
+export function captureObservation(ctx) {
+  mkdirSync(ctx.diagDir, { recursive: true })
+  const notes = {}
+  try {
+    notes.observation = runWindows({ op: 'observe', dir: ctx.installDir, path: join(ctx.diagDir, 'app-window.png') })
+  } catch (error) {
+    notes.observation = `unavailable: ${error.name}: ${error.message}`
+  }
+  writeFileSync(join(ctx.diagDir, 'observation.json'), JSON.stringify(notes, null, 2), 'utf8')
+}
+
 export function waitForText(ctx, text, timeoutSeconds, description, match = 'text') {
   const result = runWindows({ op: 'wait-text', dir: ctx.installDir, text, match, timeoutSeconds }, timeoutSeconds + 60)
   if (result.found) return true
+  captureObservation(ctx)
   const shown = sanitize(normalizeText(result.observed ?? '')).slice(-600)
   throw new Error(`Timed out after ${timeoutSeconds}s waiting for ${description}` +
     `${result.lastError ? ` (last error: ${result.lastError})` : ''}; visible text at the timeout: ${JSON.stringify(shown)}; ` +

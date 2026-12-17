@@ -216,6 +216,35 @@ function Op-ScreenReader($Request) {
   @{ set = $true }
 }
 
+# Failure evidence only: a PNG of the app window as it is on screen, and the UI Automation elements the helper can see.
+Add-Type -AssemblyName System.Drawing
+function Op-Observe($Request) {
+  $state = Get-AppStateByDirectory ([string]$Request.dir)
+  if ($null -eq $state -or $null -eq $state.window) { return @{ found = $false } }
+  $rect = $state.window.Current.BoundingRectangle
+  $width = [int]$rect.Width
+  $height = [int]$rect.Height
+  $bitmap = New-Object System.Drawing.Bitmap -ArgumentList $width, $height
+  $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+  try {
+    $graphics.CopyFromScreen([int]$rect.X, [int]$rect.Y, 0, 0, $bitmap.Size)
+    $bitmap.Save([string]$Request.path, [System.Drawing.Imaging.ImageFormat]::Png)
+  } finally {
+    $graphics.Dispose()
+    $bitmap.Dispose()
+  }
+  $elements = @()
+  foreach ($element in Get-Descendants $state.window) {
+    if ($elements.Count -ge 400) { break }
+    $elements += [pscustomobject]@{
+      type = [string]$element.Current.ControlType.ProgrammaticName
+      name = [string]$element.Current.Name
+      class = [string]$element.Current.ClassName
+    }
+  }
+  @{ found = $true; width = $width; height = $height; elements = @($elements) }
+}
+
 function Op-Hung($Request) {
   @{ hung = [ProofNative]::IsHungAppWindow([IntPtr]::new([int64]$Request.handle)) }
 }
@@ -362,6 +391,7 @@ try {
     'window-state' { Op-WindowState $request }
     'hung' { Op-Hung $request }
     'screen-reader' { Op-ScreenReader $request }
+    'observe' { Op-Observe $request }
     'click-button' { Op-ClickButton $request }
     'wait-text' { Op-WaitText $request }
     'wait-click' { Op-WaitClick $request }
