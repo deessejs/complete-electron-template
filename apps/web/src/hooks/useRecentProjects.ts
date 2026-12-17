@@ -1,5 +1,5 @@
-import { useQuery } from '@tanstack/react-query'
-import { getORPCClient } from '@/lib/orpc'
+import { useQuery } from "@tanstack/react-query"
+import { getORPCClient } from "@/lib/orpc"
 
 /**
  * Fetch the list of recent projects for the Settings → Projects panel.
@@ -13,10 +13,8 @@ import { getORPCClient } from '@/lib/orpc'
  */
 export function useRecentProjects(limit = 10) {
   return useQuery({
-    queryKey: ['recent-projects', limit],
-    queryFn: () =>
-       
-      (getORPCClient() as any).listRecentProjects({ limit }),
-    staleTime: 30_000
+    queryKey: ["recent-projects", limit],
+    queryFn: () => (getORPCClient() as any).listRecentProjects({ limit }),
+    staleTime: 30_000,
   })
 }

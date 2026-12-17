@@ -1,17 +1,21 @@
-'use client'
-import { useTranslation } from 'react-i18next'
+"use client"
+import { useTranslation } from "react-i18next"
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
-  CardTitle
-} from '@electron-template/ui/components/card'
-import { GenericControl } from './controls/generic-control'
-import { ProjectListControl } from './controls/project-list-control'
-import type { RegistryEntry } from '@electron-template/api/settings'
+  CardTitle,
+} from "@electron-template/ui/components/card"
+import { GenericControl } from "./controls/generic-control"
+import { ProjectListControl } from "./controls/project-list-control"
+import type { RegistryEntry } from "@electron-template/api/settings"
 
-export function SettingsSectionView({ entries }: { entries: Array<RegistryEntry> }) {
+export function SettingsSectionView({
+  entries,
+}: {
+  entries: Array<RegistryEntry>
+}) {
   return (
     <div className="flex flex-col gap-4 p-6 max-w-3xl">
       {entries.map((entry) => (
@@ -41,8 +45,8 @@ export function SettingsSectionView({ entries }: { entries: Array<RegistryEntry>
 function EntryControl({ entry }: { entry: RegistryEntry }) {
   // GlobalDb entries (e.g. recentProjects) are placeholders — they have no
   // schema/default/control. Render their declared `render` hint.
-  if ('source' in entry) {
-    if (entry.render === 'project-list') return <ProjectListControl />
+  if ("source" in entry) {
+    if (entry.render === "project-list") return <ProjectListControl />
     return null
   }
   // Real settings entries get the auto-generated control.
@@ -58,5 +62,5 @@ function EntryDescription({ entry }: { entry: RegistryEntry }) {
   const { t } = useTranslation()
   // Pass the key itself as the default — the i18n string is the value of
   // the last path segment (e.g. "settings.fields.recentProjectsDescription").
-  return <>{t(entry.descriptionKey as any, '')}</>
+  return <>{t(entry.descriptionKey as any, "")}</>
 }

@@ -1,14 +1,14 @@
-import { createFileRoute, notFound } from '@tanstack/react-router'
+import { createFileRoute, notFound } from "@tanstack/react-router"
 import {
   builtInSettings,
-  createSettingsRegistry
-} from '@electron-template/api/settings'
-import { appSettings } from '@/settings/app-settings'
-import { SettingsSectionView } from '@/components/settings/settings-section-view'
+  createSettingsRegistry,
+} from "@electron-template/api/settings"
+import { appSettings } from "@/settings/app-settings"
+import { SettingsSectionView } from "@/components/settings/settings-section-view"
 
 const registry = createSettingsRegistry([...builtInSettings, ...appSettings])
 
-export const Route = createFileRoute('/_app/settings/$section')({
+export const Route = createFileRoute("/_app/settings/$section")({
   loader: ({ params }) => {
     const entries = registry.byGroup(params.section)
     if (entries.length === 0) {
@@ -16,7 +16,7 @@ export const Route = createFileRoute('/_app/settings/$section')({
     }
     return { section: params.section, entries }
   },
-  component: SettingsSectionPage
+  component: SettingsSectionPage,
 })
 
 function SettingsSectionPage() {

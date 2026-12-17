@@ -24,7 +24,7 @@
     "db:push": "drizzle-kit push",
     "db:studio": "drizzle-kit studio",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint .",
+    "lint": "pnpm --dir ../.. exec oxlint --config .oxlintrc.json packages/db",
     "test": "vitest run"
   },
   "dependencies": {

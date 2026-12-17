@@ -1,7 +1,7 @@
-'use client'
-import { useEffect, useState } from 'react'
-import { Input } from '@electron-template/ui/components/input'
-import type { SettingDefinition } from '@electron-template/api/settings'
+"use client"
+import { useEffect, useState } from "react"
+import { Input } from "@electron-template/ui/components/input"
+import type { SettingDefinition } from "@electron-template/api/settings"
 
 interface NumberControlProps {
   entry: SettingDefinition
@@ -22,14 +22,14 @@ interface NumberControlProps {
 export function NumberControl({
   value,
   onChange,
-  disabled
+  disabled,
 }: NumberControlProps) {
-  const [text, setText] = useState(() => String(value ?? ''))
+  const [text, setText] = useState(() => String(value ?? ""))
 
   // Sync the local text with the external value when it changes (e.g. after
   // an optimistic update rollback or store reset).
   useEffect(() => {
-    setText(String(value ?? ''))
+    setText(String(value ?? ""))
   }, [value])
 
   return (
@@ -40,7 +40,7 @@ export function NumberControl({
       onChange={(e) => {
         const next = e.target.value
         setText(next)
-        if (next === '') return
+        if (next === "") return
         const parsed = Number(next)
         if (!Number.isNaN(parsed)) onChange(parsed)
       }}
