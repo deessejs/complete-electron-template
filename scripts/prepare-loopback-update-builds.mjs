@@ -43,7 +43,13 @@ function buildInstaller(version) {
     writeFileSync(PACKAGE_JSON, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8')
     writeFileSync(UPDATE_TARGET, targetSource(), 'utf8')
     rmSync(RELEASE_DIR, { recursive: true, force: true })
-    execSync('pnpm --filter desktop release', { cwd: ROOT, stdio: 'inherit' })
+    // A generic publish target on the loopback feed makes electron-builder write app-update.yml into the packaged app,
+    // which the updater reads when it downloads (without it the download fails with ENOENT). Nothing is uploaded:
+    // the build still passes --publish never from the release script.
+    execSync(`pnpm --filter desktop release -- --config.publish.provider=generic --config.publish.url=${FEED_URL}`, {
+      cwd: ROOT,
+      stdio: 'inherit',
+    })
     const installers = readdirSync(RELEASE_DIR).filter((name) => name.endsWith('.exe'))
     if (installers.length !== 1) throw new Error(`Expected one installer for ${version}, found ${installers.length}`)
     return join(RELEASE_DIR, installers[0])
