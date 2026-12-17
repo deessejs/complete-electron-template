@@ -99,22 +99,6 @@ export function knownFolder(name) {
   return runWindows({ op: 'known-folder', guid: KNOWN_FOLDER_IDS[name] }).path
 }
 
-// Sets the Windows screen-reader flag for this run so Chromium exposes the app's web content to UI Automation. It is
-// the state an assistive technology sets; no command-line switch or product code is involved. Returns the previous value,
-// which the caller must restore on success and on failure.
-export function enableScreenReaderFlag() {
-  const previous = runWindows({ op: 'screen-reader', action: 'get' }).enabled === true
-  runWindows({ op: 'screen-reader', action: 'set', enabled: true })
-  if (runWindows({ op: 'screen-reader', action: 'get' }).enabled !== true) {
-    throw new Error('the screen-reader flag did not take effect')
-  }
-  return previous
-}
-
-export function restoreScreenReaderFlag(previous) {
-  runWindows({ op: 'screen-reader', action: 'set', enabled: previous })
-}
-
 export function safeFileVersion(path) {
   try {
     return runWindows({ op: 'file-version', path }).version ?? null

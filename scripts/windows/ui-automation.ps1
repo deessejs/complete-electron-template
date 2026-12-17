@@ -23,8 +23,6 @@ public static class ProofNative {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("shell32.dll")] public static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
   [DllImport("ole32.dll")] public static extern void CoTaskMemFree(IntPtr pv);
-  [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW", SetLastError = true)] public static extern bool SpiGetBool(uint action, uint param, ref int pv, uint winIni);
-  [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW", SetLastError = true)] public static extern bool SpiSetFlag(uint action, uint param, IntPtr pv, uint winIni);
   public static string KnownFolder(string id) {
     Guid g = new Guid(id);
     IntPtr p;
@@ -51,17 +49,6 @@ function Get-Descendants($Element) {
     [System.Windows.Automation.Condition]::TrueCondition)
   for ($i = 0; $i -lt $all.Count; $i++) { $found.Add($all[$i]) }
   return ,$found
-}
-
-# Registers a UI Automation event handler on the desktop. Chromium builds its accessibility tree only for clients that
-# listen for UI Automation events, so every wait process registers one before it looks for content.
-$ProbeHandler = $null
-function Register-UiaListener {
-  if ($null -ne $script:ProbeHandler) { return }
-  $script:ProbeHandler = [System.Windows.Automation.AutomationEventHandler]{ param($sender, $eventArgs) }
-  [System.Windows.Automation.Automation]::AddAutomationEventHandler(
-    [System.Windows.Automation.WindowPattern]::WindowOpenedEvent, $Root,
-    [System.Windows.Automation.TreeScope]::Subtree, $script:ProbeHandler)
 }
 
 function Get-AppWindow([object[]]$ProcessIds) {
@@ -195,21 +182,6 @@ function Op-WindowState($Request) {
   }
 }
 
-# The screen-reader flag tells Chromium that an assistive technology is present, which makes it expose web content to
-# UI Automation. Only this flag changes, and only for the duration of the CI run; the caller restores the previous value.
-function Op-ScreenReader($Request) {
-  if ([string]$Request.action -eq 'get') {
-    $value = 0
-    if (-not [ProofNative]::SpiGetBool(0x0046, 0, [ref]$value, 0)) { throw 'could not read the screen-reader flag' }
-    return @{ enabled = ($value -ne 0) }
-  }
-  $flag = 0
-  if ($Request.enabled) { $flag = 1 }
-  # SPIF_SENDCHANGE (0x2) only: the change applies now and is not written to the user profile.
-  if (-not [ProofNative]::SpiSetFlag(0x0047, [uint32]$flag, [IntPtr]::Zero, 0x0002)) { throw 'could not set the screen-reader flag' }
-  @{ set = $true }
-}
-
 # Failure evidence only: a PNG of the app window as it is on screen, and the UI Automation elements the helper can see.
 Add-Type -AssemblyName System.Drawing
 function Op-Observe($Request) {
@@ -290,7 +262,6 @@ function Get-AppStateByDirectory([string]$Directory) {
 }
 
 function Op-WaitText($Request) {
-  Register-UiaListener
   $text = [string]$Request.text
   $wanted = Normalize-Text $text
   $byName = ([string]$Request.match -eq 'name')
@@ -320,7 +291,6 @@ function Op-WaitText($Request) {
 }
 
 function Op-WaitClick($Request) {
-  Register-UiaListener
   $name = [string]$Request.name
   $deadline = (Get-Date).AddSeconds([double]$Request.timeoutSeconds)
   $lastError = $null
@@ -384,7 +354,6 @@ try {
     'processes-named' { Op-ProcessesNamed $request }
     'window-state' { Op-WindowState $request }
     'hung' { Op-Hung $request }
-    'screen-reader' { Op-ScreenReader $request }
     'observe' { Op-Observe $request }
     'click-button' { Op-ClickButton $request }
     'wait-text' { Op-WaitText $request }
