@@ -126,9 +126,10 @@ def wait_for(predicate, timeout, description, interval=2):
 
 def app_processes():
     # Every process whose executable lives under the proof install directory.
+    # Always an array, even when empty, and always a zero exit status: a query that matches nothing is not an error.
     command = (
-        "Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith('" + str(INSTALL_DIR) + "', 'OrdinalIgnoreCase') } "
-        "| Select-Object Id, ProcessName, Path | ConvertTo-Json -Compress"
+        "$p = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith('" + str(INSTALL_DIR) + "', 'OrdinalIgnoreCase') } "
+        "| Select-Object Id, ProcessName, Path); ConvertTo-Json -InputObject $p -Compress"
     )
     return ps_json(command)
 
@@ -328,8 +329,9 @@ def directory_names(root):
 def installer_processes(stem, programs_root):
     """Processes still running from the installer's own name or from the per-user Programs folder."""
     command = (
-        "Get-Process | Where-Object { ($_.ProcessName -eq '" + stem + "') -or ($_.Path -and $_.Path.StartsWith('"
-        + str(programs_root) + "', 'OrdinalIgnoreCase')) } | Select-Object Id, ProcessName | ConvertTo-Json -Compress"
+        "$p = @(Get-Process | Where-Object { ($_.ProcessName -eq '" + stem + "') -or ($_.Path -and $_.Path.StartsWith('"
+        + str(programs_root) + "', 'OrdinalIgnoreCase')) } | Select-Object Id, ProcessName); "
+        "ConvertTo-Json -InputObject $p -Compress"
     )
     return ps_json(command)
 
@@ -586,9 +588,10 @@ def wait_for_relaunched_update(exe, installer_stem, version, evidence):
     """The installer has finished, the installed executable reports the new version, and the app is running again."""
     def ready():
         installer_running = ps_json(
-            "Get-Process -Name '" + installer_stem + "' -ErrorAction SilentlyContinue | Select-Object Id, ProcessName | ConvertTo-Json -Compress"
+            "$p = @(Get-Process -Name '" + installer_stem + "' -ErrorAction SilentlyContinue | Select-Object Id, ProcessName); "
+            "ConvertTo-Json -InputObject $p -Compress"
         )
-        if installer_running or safe_file_version(exe) != version:
+        if installer_running or not same_version(safe_file_version(exe), version):
             return None
         return app_processes() or None
     relaunched = wait_for(ready, TIMEOUTS["installer"], f"the installer to finish and the updater to relaunch v{version}", interval=5)
