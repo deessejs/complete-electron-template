@@ -37,7 +37,7 @@
     "prebuild": "pnpm run clean",
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint ."
+    "lint": "pnpm --dir ../.. exec oxlint --config .oxlintrc.json --type-aware packages/ui"
   },
   "dependencies": {
     "@base-ui/react": "^1.4.1",

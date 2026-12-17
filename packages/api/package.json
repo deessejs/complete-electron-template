@@ -20,7 +20,7 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc -p tsconfig.test.json",
-    "lint": "eslint .",
+    "lint": "pnpm --dir ../.. exec oxlint --config .oxlintrc.json --type-aware packages/api",
     "test": "vitest run"
   },
   "dependencies": {

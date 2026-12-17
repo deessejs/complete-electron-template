@@ -1,4 +1,4 @@
-import type { RegistryEntry } from '@electron-template/api/settings'
+import type { RegistryEntry } from "@electron-template/api/settings"
 
 /**
  * Add your app's custom settings here. Each entry is a `SettingDefinition`

@@ -78,7 +78,7 @@ both human and AI agents reviewing failure output.
 | electron-vite | 5.0.0 |
 | electron-builder | 26.8.1 |
 | TypeScript | 6.0.3 |
-| ESLint | 10.4.0 |
+| Oxlint (root) | 1.98.0 |
 | oRPC Client | 1.14.3 |
 | oRPC Server | 1.14.3 |
 | Zod | 4.4.3 |
@@ -118,7 +118,8 @@ both human and AI agents reviewing failure output.
 | pnpm | 9 (CI) |
 | Vite | 7.3.1 |
 | TypeScript | 6.0.3 |
-| ESLint | 10.4.0 |
+| Oxlint (root, `.oxlintrc.json`) | 1.98.0 |
+| Oxfmt (root, `.oxfmtrc.json`) | 0.75.0 |
 | Vitest | 3.2.4 |
 
 ## Network Configuration
@@ -175,7 +176,6 @@ complete-electron-template/
 │   ├── desktop/                    # Electron desktop app
 │   │   ├── electron.vite.config.ts
 │   │   ├── electron-builder.json
-│   │   ├── eslint.config.js
 │   │   ├── package.json
 │   │   ├── release/                # Release artifacts
 │   │   ├── src/
@@ -194,7 +194,6 @@ complete-electron-template/
 │       │   ├── router.tsx          # Router config
 │       │   ├── routeTree.gen.ts    # Auto-generated route tree
 │       │   └── styles.css          # Entry CSS (@source + globals.css)
-│       ├── eslint.config.mjs
 │       ├── package.json
 │       ├── vite.config.ts
 │       └── tsconfig.json
@@ -205,7 +204,6 @@ complete-electron-template/
 │   │   │   ├── index.ts           # Exports router + types
 │   │   │   └── routes/             # oRPC procedures (system/, users/)
 │   │   ├── drizzle.config.ts
-│   │   ├── eslint.config.js
 │   │   ├── package.json
 │   │   └── tsconfig.json
 │   │
@@ -217,7 +215,6 @@ complete-electron-template/
 │   │   │   └── index.ts           # Public surface
 │   │   ├── drizzle/               # Generated SQL migrations (committed)
 │   │   ├── drizzle.config.ts
-│   │   ├── eslint.config.js
 │   │   ├── package.json
 │   │   └── tsconfig.json
 │   │
@@ -225,7 +222,6 @@ complete-electron-template/
 │   │   ├── src/
 │   │   │   ├── index.ts           # SDK exports
 │   │   │   └── router.ts          # AppRouter type re-export
-│   │   ├── eslint.config.js
 │   │   ├── package.json
 │   │   └── tsconfig.json
 │   │
@@ -237,7 +233,6 @@ complete-electron-template/
 │       │   ├── styles/            # globals.css (@source + theme variables)
 │       │   └── index.ts           # Public surface
 │       ├── components.json
-│       ├── eslint.config.js
 │       ├── package.json
 │       └── tsconfig.json
 │
@@ -256,6 +251,8 @@ complete-electron-template/
 │       ├── release-desktop.yml     # Desktop release
 │       └── test-*.yml              # Integration tests
 │
+├── .oxlintrc.json                  # Oxlint config (lint, all workspaces)
+├── .oxfmtrc.json                   # Oxfmt config (format / format:check, apps/web)
 ├── package.json                    # Root package.json
 ├── pnpm-workspace.yaml             # pnpm workspaces config
 └── CLAUDE.md                       # This file

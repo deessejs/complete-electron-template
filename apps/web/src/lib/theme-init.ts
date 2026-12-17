@@ -16,19 +16,19 @@
  * Resolution to a concrete light/dark happens at read time.
  */
 
-export type Theme = 'light' | 'dark' | 'system'
+export type Theme = "light" | "dark" | "system"
 
-const STORAGE_KEY = 'theme'
+const STORAGE_KEY = "theme"
 
 export function getStoredTheme(): Theme | null {
-  if (typeof window === 'undefined') return null
+  if (typeof window === "undefined") return null
   const value = localStorage.getItem(STORAGE_KEY)
-  if (value === 'light' || value === 'dark' || value === 'system') return value
+  if (value === "light" || value === "dark" || value === "system") return value
   return null
 }
 
 export function setStoredTheme(theme: Theme): void {
-  if (typeof window === 'undefined') return
+  if (typeof window === "undefined") return
   localStorage.setItem(STORAGE_KEY, theme)
 }
 
@@ -37,11 +37,15 @@ export function setStoredTheme(theme: Theme): void {
  * - 'light' / 'dark' → as-is
  * - 'system' / null / undefined → follow the OS preference
  */
-export function resolveTheme(theme: Theme | null | undefined): 'light' | 'dark' {
-  if (theme === 'dark') return 'dark'
-  if (theme === 'light') return 'light'
-  if (typeof window === 'undefined') return 'light'
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+export function resolveTheme(
+  theme: Theme | null | undefined
+): "light" | "dark" {
+  if (theme === "dark") return "dark"
+  if (theme === "light") return "light"
+  if (typeof window === "undefined") return "light"
+  return window.matchMedia("(prefers-color-scheme: dark)").matches
+    ? "dark"
+    : "light"
 }
 
 /**
@@ -49,9 +53,9 @@ export function resolveTheme(theme: Theme | null | undefined): 'light' | 'dark' 
  * Safe to call before React mounts (no React refs involved).
  */
 export function applyTheme(theme: Theme | null | undefined): void {
-  if (typeof document === 'undefined') return
+  if (typeof document === "undefined") return
   const resolved = resolveTheme(theme)
-  document.documentElement.classList.toggle('dark', resolved === 'dark')
+  document.documentElement.classList.toggle("dark", resolved === "dark")
 }
 
 /**

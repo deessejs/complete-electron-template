@@ -23,7 +23,7 @@ function App() {
   const testPing = async () => {
     try {
       await ensureClient()
-      const client = await initORPC() as any
+      const client = (await initORPC()) as any
       const result = await client.ping({ message: "hello" })
       setPingResult(String(result))
     } catch (err) {
@@ -34,8 +34,11 @@ function App() {
   const createUser = async () => {
     try {
       await ensureClient()
-      const client = await initORPC() as any
-      const result = await client.createUser({ name: userName, email: `${userName.toLowerCase()}@test.com` })
+      const client = (await initORPC()) as any
+      const result = await client.createUser({
+        name: userName,
+        email: `${userName.toLowerCase()}@test.com`,
+      })
       setPingResult(`Created user: ${JSON.stringify(result)}`)
     } catch (err) {
       setPingResult(`Error: ${err}`)
@@ -55,14 +58,18 @@ function App() {
         </div>
 
         <div>
-          <pre className="mt-2 rounded bg-muted p-2">{pingResult || t("common.clickToTest")}</pre>
+          <pre className="mt-2 rounded bg-muted p-2">
+            {pingResult || t("common.clickToTest")}
+          </pre>
         </div>
 
         <div className="flex gap-2">
           <Input
             placeholder={t("users.name")}
             value={userName}
-            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setUserName(e.target.value)}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+              setUserName(e.target.value)
+            }
           />
           <Button onClick={createUser}>{t("users.createUser")}</Button>
         </div>

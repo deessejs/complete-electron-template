@@ -8,7 +8,7 @@
     "preview": "electron-vite preview",
     "release": "pnpm run build && electron-builder --win nsis --x64 --publish never",
     "release:publish": "node ../../scripts/publish-desktop.mjs",
-    "lint": "eslint .",
+    "lint": "pnpm --dir ../.. exec oxlint --config .oxlintrc.json --type-aware apps/desktop",
     "typecheck": "tsc --noEmit",
     "rebuild:native": "pnpm -w exec electron-rebuild --module-dir packages/db --only better-sqlite3 --version 35.7.5"
   },
@@ -24,16 +24,11 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@eslint/eslintrc": "^3.3.5",
-    "@eslint/js": "^10.0.1",
-    "@tanstack/eslint-config": "^0.4.0",
     "@types/node": "^26.0.0",
     "drizzle-kit": "^0.31.10",
     "electron-builder": "^26.8.1",
     "electron-vite": "^5.0.0",
-    "eslint": "^10.4.0",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.59.3",
     "vite-tsconfig-paths": "^6.1.1"
   },
   "version": "0.1.0"
