@@ -21,6 +21,7 @@ declare global {
     enabled: boolean
     status: 'disabled' | 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'unavailable' | 'error'
     version?: string
+    currentVersion?: string
     percent?: number
     message?: string
   }
@@ -39,6 +40,7 @@ export function AppTitleBar() {
 
   const updateControl = update?.enabled && !dismissed ? (
     <div className="mr-2 flex items-center gap-2 text-xs" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+      {update.currentVersion ? <span>Installed version {update.currentVersion}</span> : null}
       {update.status === 'idle' || update.status === 'unavailable' || update.status === 'error' ? (
         <Button size="sm" variant="ghost" onClick={() => void window.electronAPI?.checkForUpdate()}>
           <RotateCw className="mr-1 size-3.5" /> Check for updates

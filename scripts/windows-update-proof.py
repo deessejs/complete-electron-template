@@ -690,7 +690,20 @@ def run_proof(evidence):
     evidence["app_data_root"] = "roaming shell folder"
     v1_version = os.environ["V1_TAG"].lstrip("v")
     v2_version = os.environ["V2_TAG"].lstrip("v")
-    publisher = os.environ["WINDOWS_PUBLISHER_NAME"]
+    # Exactly one mode. The signed proof needs the owner's publisher and verifies signatures. The unsigned preview is
+    # an explicit opt-in: it never verifies a publisher, is recorded as unsigned, and must use a loopback feed.
+    publisher = os.environ.get("WINDOWS_PUBLISHER_NAME") or None
+    unsigned = os.environ.get("UNSIGNED_PREVIEW") == "1"
+    if unsigned == (publisher is not None):
+        raise RuntimeError("Set exactly one mode: WINDOWS_PUBLISHER_NAME for the signed proof, or UNSIGNED_PREVIEW=1 for the unsigned preview")
+    if unsigned:
+        feed = os.environ.get("FEED_URL", "")
+        if not feed.startswith("http://127.0.0.1:"):
+            raise RuntimeError("The unsigned preview requires a loopback feed URL on 127.0.0.1")
+        evidence["build_kind"] = "unsigned-preview"
+        evidence["feed_url"] = feed
+    else:
+        evidence["build_kind"] = "signed"
     expected_v2_text = os.environ["EXPECTED_V2_TEXT"]
     installer_v2 = Path(os.environ["V2_INSTALLER"])
 

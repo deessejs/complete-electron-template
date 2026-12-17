@@ -15,6 +15,25 @@ import { updateTarget } from './update-target.js'
 const updatesEnabled = updateTarget.enabled
 const updateOwner = updateTarget.owner
 const updateRepo = updateTarget.repo
+// Set only by the unsigned update preview build (see scripts/prepare-unsigned-update-preview.mjs). It must be an
+// http loopback feed on 127.0.0.1. Any other value fails closed, and the signed GitHub feed is never replaced.
+const previewFeedUrl = updateTarget.feedUrl ?? ''
+
+function updateFeed(): { provider: 'github'; owner: string; repo: string } | { provider: 'generic'; url: string } | null {
+  if (previewFeedUrl !== '') {
+    try {
+      const url = new URL(previewFeedUrl)
+      if (url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.username === '' && url.password === '') {
+        return { provider: 'generic', url: url.href }
+      }
+    } catch {
+      // Malformed preview feed: updates stay disabled.
+    }
+    return null
+  }
+  if (!/^[a-z0-9-]+$/i.test(updateOwner) || !/^[a-z0-9-]+$/i.test(updateRepo)) return null
+  return { provider: 'github', owner: updateOwner, repo: updateRepo }
+}
 
 const mainDirectory = dirname(fileURLToPath(import.meta.url))
 const dataPath = join(app.getPath('userData'), 'data')
@@ -58,6 +77,7 @@ type UpdateState = {
   enabled: boolean
   status: 'disabled' | 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'unavailable' | 'error'
   version?: string
+  currentVersion?: string
   percent?: number
   message?: string
 }
@@ -69,8 +89,12 @@ function closeDataStores() {
   closeSqlite(handle)
 }
 
+function currentUpdateState(): UpdateState {
+  return { ...updateState, currentVersion: app.getVersion() }
+}
+
 function sendUpdateState() {
-  for (const window of windows) window.webContents.send('update:state', updateState)
+  for (const window of windows) window.webContents.send('update:state', currentUpdateState())
 }
 
 async function checkForUpdates(): Promise<UpdateState> {
@@ -87,10 +111,10 @@ async function checkForUpdates(): Promise<UpdateState> {
 }
 
 function startUpdater() {
-  if (!updatesEnabled || !app.isPackaged || process.platform !== 'win32' || process.arch !== 'x64' ||
-      !/^[a-z0-9-]+$/i.test(updateOwner) || !/^[a-z0-9-]+$/i.test(updateRepo)) return
+  const feed = updateFeed()
+  if (!updatesEnabled || !app.isPackaged || process.platform !== 'win32' || process.arch !== 'x64' || feed === null) return
 
-  autoUpdater.setFeedURL({ provider: 'github', owner: updateOwner, repo: updateRepo })
+  autoUpdater.setFeedURL(feed)
   autoUpdater.autoDownload = false
   autoUpdater.autoInstallOnAppQuit = false
   updateState = { enabled: true, status: 'idle' }
@@ -241,7 +265,7 @@ app.whenReady().then(async () => {
   })
   ipcMain.handle('update:get-state', event => {
     senderWindow(event)
-    return updateState
+    return currentUpdateState()
   })
   ipcMain.handle('update:check', async event => {
     senderWindow(event)

@@ -157,4 +157,17 @@ assert.ok(updateHarness.includes('if entry["view"] != "current-user"'), 'the pro
 assert.ok(registryTest.includes('CreateKeyEx') && registryTest.includes('DeleteKey') && registryTest.includes('FIXTURE') && !registryTest.includes('print(entry'), 'the registry contract test must create and delete only its own fixtures and list no unrelated entries')
 assert.ok(releaseDesktop.indexOf('scripts/test-windows-registry-enumeration.py') < releaseDesktop.indexOf('scripts/windows-installer-smoke.py'), 'the registry contract must be checked before the smoke runs')
 
+// Unsigned update preview: explicit opt-in, read-only, no secrets or environment, never publishes, and separate from the signed path.
+const [unsignedPreview, unsignedScript, mainProcess] = await Promise.all([
+  read('.github/workflows/unsigned-update-preview.yml'),
+  read('scripts/prepare-unsigned-update-preview.mjs'),
+  read('apps/desktop/src/main/index.ts')
+])
+assert.ok(unsignedPreview.includes('permissions:\n  contents: read') && !unsignedPreview.includes('secrets.') && !unsignedPreview.includes('environment:'), 'the unsigned preview must hold read-only scope, no secrets, and no environment')
+assert.ok(!unsignedPreview.includes('gh release') && !unsignedPreview.includes('--publish always') && !unsignedPreview.includes('WINDOWS_CERTIFICATE') && !unsignedPreview.includes('WINDOWS_PUBLISHER_NAME:'), 'the unsigned preview must never publish or receive signing configuration')
+assert.ok(unsignedScript.includes("UNSIGNED_PREVIEW_OPT_IN !== '1'") && unsignedScript.includes('Signing configuration must be absent') && unsignedScript.includes("feed.hostname !== '127.0.0.1'"), 'the unsigned preparation must require the opt-in, refuse signing configuration, and accept only a loopback feed')
+assert.ok(updateHarness.includes('Set exactly one mode') && updateHarness.includes('http://127.0.0.1:') && updateHarness.includes('"unsigned-preview"'), 'the proof harness must fail closed unless exactly one mode is chosen, and record the unsigned mode')
+assert.ok(mainProcess.includes("url.hostname === '127.0.0.1'") && mainProcess.includes("provider: 'github', owner: updateOwner, repo: updateRepo") && mainProcess.includes('if (previewFeedUrl !== \'\') {'), 'the main process must use the GitHub feed unless a loopback preview feed is set, and never replace the signed feed otherwise')
+assert.ok(updateProof.includes('WINDOWS_PUBLISHER_NAME') && updateProof.includes('verify-desktop-signature.ps1') && !unsignedPreview.includes('WINDOWS_PUBLISHER_NAME:'), 'the signed proof keeps its publisher requirement and signature check; the unsigned preview never sets one')
+
 console.log('Release-flow contract, token scope, default-off gate, and validation ordering are valid.')
