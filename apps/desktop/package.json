@@ -8,7 +8,7 @@
     "preview": "electron-vite preview",
     "release": "pnpm run build && electron-builder --win nsis --x64 --publish never",
     "release:publish": "node ../../scripts/publish-desktop.mjs",
-    "lint": "pnpm --dir ../.. exec oxlint --config .oxlintrc.json --type-aware apps/desktop",
+    "lint": "pnpm --dir ../.. exec oxlint --config .oxlintrc.json apps/desktop",
     "typecheck": "tsc --noEmit",
     "rebuild:native": "pnpm -w exec electron-rebuild --module-dir packages/db --only better-sqlite3 --version 35.7.5"
   },

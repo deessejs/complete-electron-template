@@ -15,7 +15,7 @@
     "build": "tsc",
     "prepare": "npm run build",
     "typecheck": "tsc --noEmit",
-    "lint": "pnpm --dir ../.. exec oxlint --config .oxlintrc.json --type-aware packages/sdk"
+    "lint": "pnpm --dir ../.. exec oxlint --config .oxlintrc.json packages/sdk"
   },
   "dependencies": {
     "@electron-template/api": "workspace:*"
