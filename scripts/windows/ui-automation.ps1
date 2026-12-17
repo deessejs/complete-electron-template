@@ -260,6 +260,11 @@ function Read-WindowWords([string]$Path) {
   return ,$lines
 }
 
+function Normalize-Phrase([string]$Text) {
+  $lower = $Text.ToLowerInvariant().Replace('i', '1').Replace('l', '1')
+  return ($lower -replace '[^a-z0-9]', '')
+}
+
 # Waits until a word with exactly this text is read from the window's screenshot. minX/maxX bound the word's x position
 # relative to the window's left edge (for example, the sidebar or the content area).
 function Op-VisualFind($Request) {
@@ -279,9 +284,11 @@ function Op-VisualFind($Request) {
         $lines = Read-WindowWords ([string]$Request.path)
         $observed = @($lines | ForEach-Object { $_.text } | Select-Object -First 150)
         if ($mode -eq 'line') {
-          # A message: the line's text contains the phrase exactly (case-sensitive).
+          # A message: the line contains the phrase after normalization. OCR reads "0.1.0" as "01.0" and "1" as "l" or
+          # "i", so punctuation and spaces are dropped and those letters are read as "1" on both sides before comparing.
+          $wanted = Normalize-Phrase $text
           foreach ($l in $lines) {
-            if ($l.text.Contains($text) -and $l.x -ge $minX -and $l.x -le $maxX) {
+            if ((Normalize-Phrase $l.text).Contains($wanted) -and $l.x -ge $minX -and $l.x -le $maxX) {
               return @{ found = $true; relX = $l.x + $l.w / 2; relY = $l.y + $l.h / 2 }
             }
           }
