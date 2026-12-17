@@ -241,20 +241,30 @@ function Read-WindowWords([string]$Path) {
   $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
   if ($null -eq $engine) { throw 'Windows OCR has no engine for the user profile languages' }
   $result = Await-WinRt ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-  $words = @()
+  $lines = @()
   foreach ($line in $result.Lines) {
+    $words = @()
     foreach ($word in $line.Words) {
       $r = $word.BoundingRect
       $words += [pscustomobject]@{ text = [string]$word.Text; x = [double]$r.X; y = [double]$r.Y; w = [double]$r.Width; h = [double]$r.Height }
     }
+    # The line's box is the union of its words' boxes.
+    if ($words.Count -gt 0) {
+      $x0 = ($words | Measure-Object -Property x -Minimum).Minimum
+      $y0 = ($words | Measure-Object -Property y -Minimum).Minimum
+      $x1 = ($words | ForEach-Object { $_.x + $_.w } | Measure-Object -Maximum).Maximum
+      $y1 = ($words | ForEach-Object { $_.y + $_.h } | Measure-Object -Maximum).Maximum
+      $lines += [pscustomobject]@{ text = [string]$line.Text; x = $x0; y = $y0; w = ($x1 - $x0); h = ($y1 - $y0); words = @($words) }
+    }
   }
-  return ,$words
+  return ,$lines
 }
 
 # Waits until a word with exactly this text is read from the window's screenshot. minX/maxX bound the word's x position
 # relative to the window's left edge (for example, the sidebar or the content area).
 function Op-VisualFind($Request) {
   $text = [string]$Request.text
+  $mode = if ([string]$Request.mode -eq 'line') { 'line' } else { 'word' }
   $minX = [double]$Request.minX
   $maxX = [double]::MaxValue
   if ([double]$Request.maxX -gt 0) { $maxX = [double]$Request.maxX }
@@ -266,11 +276,23 @@ function Op-VisualFind($Request) {
       $state = Get-AppStateByDirectory ([string]$Request.dir)
       if ($null -ne $state -and $null -ne $state.window) {
         Save-WindowPng $state.window.Current.BoundingRectangle ([string]$Request.path)
-        $words = Read-WindowWords ([string]$Request.path)
-        $observed = @($words | ForEach-Object { $_.text } | Select-Object -First 150)
-        foreach ($w in $words) {
-          if ($w.text -ceq $text -and $w.x -ge $minX -and $w.x -le $maxX) {
-            return @{ found = $true; relX = $w.x + $w.w / 2; relY = $w.y + $w.h / 2 }
+        $lines = Read-WindowWords ([string]$Request.path)
+        $observed = @($lines | ForEach-Object { $_.text } | Select-Object -First 150)
+        if ($mode -eq 'line') {
+          # A message: the line's text contains the phrase exactly (case-sensitive).
+          foreach ($l in $lines) {
+            if ($l.text.Contains($text) -and $l.x -ge $minX -and $l.x -le $maxX) {
+              return @{ found = $true; relX = $l.x + $l.w / 2; relY = $l.y + $l.h / 2 }
+            }
+          }
+        } else {
+          # A control label: one word with exactly this text (case-sensitive).
+          foreach ($l in $lines) {
+            foreach ($w in $l.words) {
+              if ($w.text -ceq $text -and $w.x -ge $minX -and $w.x -le $maxX) {
+                return @{ found = $true; relX = $w.x + $w.w / 2; relY = $w.y + $w.h / 2 }
+              }
+            }
           }
         }
       }

@@ -32,7 +32,6 @@ import {
   appProcesses,
   assertNoAppRunning,
   canonicalIdentity,
-  clickButton,
   closeAppInOrder,
   collectDiagnostics,
   createContext,
@@ -52,8 +51,9 @@ import {
   sha256,
   stopAfterFailure,
   uninstallSnapshot,
+  visualClick,
+  visualFind,
   waitFor,
-  waitForText,
 } from './windows/update-proof-lib.mjs'
 
 const RUNNER_TEMP = process.env.RUNNER_TEMP
@@ -131,7 +131,7 @@ async function runProof(ctx, evidence, state) {
   // 1. First launch: the app creates its own database through its own migrations.
   const databasesBefore = appDatabases(ctx)
   launchApp(ctx, exe)
-  await waitForText(ctx, 'Settings', TIMEOUTS.window, 'the first page, which the app shows after its migrations')
+  visualFind(ctx, 'Settings', TIMEOUTS.window, 'the Settings entry, which the first page shows after its migrations')
   const created = [...appDatabases(ctx)].filter((path) => !databasesBefore.has(path))
   if (created.length !== 1) throw new Error(`Expected the first launch to create exactly one app database, found ${created.length}`)
   const database = created[0]
@@ -147,12 +147,13 @@ async function runProof(ctx, evidence, state) {
 
   // 3. v1 uses its own update controls to fetch and apply v2.
   launchApp(ctx, exe)
-  await waitForText(ctx, 'Settings', TIMEOUTS.window, 'the v1 page')
-  await waitForText(ctx, `Version ${v2Version} is available`, TIMEOUTS.update_ready, `the app to offer v${v2Version}`)
-  await clickButton(ctx, 'Download', TIMEOUTS.window)
-  await waitForText(ctx, `Version ${v2Version} is ready`, TIMEOUTS.update_ready, `the app to finish downloading v${v2Version}`)
+  // The v1 title bar shows its installed version only while its updater is enabled (the CI-prepared test build).
+  visualFind(ctx, `Installed version ${v1Version}`, TIMEOUTS.window, 'the v1 page with its installed version', { mode: 'line' })
+  visualFind(ctx, `Version ${v2Version} is available`, TIMEOUTS.update_ready, `the app to offer v${v2Version}`, { mode: 'line' })
+  visualClick(ctx, visualFind(ctx, 'Download', TIMEOUTS.window, 'the Download button'))
+  visualFind(ctx, `Version ${v2Version} is ready`, TIMEOUTS.update_ready, `the app to finish downloading v${v2Version}`, { mode: 'line' })
   event(evidence, `app downloaded v${v2Version} through its own control`)
-  await clickButton(ctx, 'Restart to update', TIMEOUTS.window)
+  visualClick(ctx, visualFind(ctx, 'Restart', TIMEOUTS.window, 'the Restart to update button'))
   await waitFor(() => (appProcesses(ctx).length === 0 ? true : null), TIMEOUTS.app_exit, 'the v1 app to quit for the update')
   event(evidence, 'v1 quit for the update')
 
@@ -161,7 +162,7 @@ async function runProof(ctx, evidence, state) {
   await identifyInstalledCopy(identityV2, ctx.installDir, evidence, 'installed_v2', { before: null, requiredKey: v1Key, publisher })
 
   // 5. The relaunched v2 must show its own page (after its migrations) and use the same database.
-  await waitForText(ctx, expectedV2Text, TIMEOUTS.window, 'the v2 page with its visible text')
+  visualFind(ctx, expectedV2Text, TIMEOUTS.window, 'the v2 page with its visible text', { mode: 'line' })
   evidence.visible_v2_text = expectedV2Text
   event(evidence, `observed v${v2Version} page`)
   if (!sameSet(appDatabases(ctx), new Set([database]))) {

@@ -388,10 +388,11 @@ export function captureObservation(ctx) {
 
 // Visual wait: a word with exactly this text is read from a screenshot of the app window (Windows OCR inside the helper).
 // minX/maxX bound the word's position relative to the window's left edge. Returns a window-relative point for visualClick.
-export function visualFind(ctx, text, timeoutSeconds, description, { minX = 0, maxX = 0 } = {}) {
+// mode 'line': the phrase is inside one line of text (a message). mode 'word': one word is exactly this text (a control label).
+export function visualFind(ctx, text, timeoutSeconds, description, { minX = 0, maxX = 0, mode = 'word' } = {}) {
   mkdirSync(ctx.diagDir, { recursive: true })
   const result = runWindows({
-    op: 'visual-find', dir: ctx.installDir, text, minX, maxX, timeoutSeconds,
+    op: 'visual-find', dir: ctx.installDir, text, minX, maxX, mode, timeoutSeconds,
     path: join(ctx.diagDir, 'visual-find.png'),
   }, timeoutSeconds + 60)
   if (result.found) return result
