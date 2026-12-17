@@ -43,8 +43,12 @@ jobs:
           }
           if ($request.v1 -eq $request.v2) { throw 'v1 and v2 must be different versions.' }
           foreach ($version in @($request.v1, $request.v2)) {
-            gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/v$version" *> $null
-            if ($LASTEXITCODE -eq 0) { throw "The tag v$version already exists; refusing to overwrite it." }
+            # A 404 is the expected answer for an unused tag. Any other failure is shown and stops the run.
+            $probe = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/v$version" 2>&1
+            $code = $LASTEXITCODE
+            Write-Host "tag probe v$version exit=$code"
+            if ($code -eq 0) { throw "The tag v$version already exists; refusing to overwrite it." }
+            if ($probe -notmatch 'HTTP 404') { throw "Unexpected answer while checking v$version: $probe" }
           }
           Add-Content -Path $env:GITHUB_ENV -Value "V1_VERSION=$($request.v1)"
           Add-Content -Path $env:GITHUB_ENV -Value "V2_VERSION=$($request.v2)"
