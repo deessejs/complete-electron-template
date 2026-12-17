@@ -29,6 +29,7 @@ declare global {
       | "unavailable"
       | "error"
     version?: string
+    currentVersion?: string
     percent?: number
     message?: string
   }
@@ -51,6 +52,9 @@ export function AppTitleBar() {
         className="mr-2 flex items-center gap-2 text-xs"
         style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
       >
+        {update.currentVersion ? (
+          <span>Installed version {update.currentVersion}</span>
+        ) : null}
         {update.status === "idle" ||
         update.status === "unavailable" ||
         update.status === "error" ? (

@@ -25,6 +25,7 @@ type UpdateState = {
   enabled: boolean
   status: 'disabled' | 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'unavailable' | 'error'
   version?: string
+  currentVersion?: string
   percent?: number
   message?: string
 }

@@ -126,9 +126,10 @@ def wait_for(predicate, timeout, description, interval=2):
 
 def app_processes():
     # Every process whose executable lives under the proof install directory.
+    # Always an array, even when empty, and always a zero exit status: a query that matches nothing is not an error.
     command = (
-        "Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith('" + str(INSTALL_DIR) + "', 'OrdinalIgnoreCase') } "
-        "| Select-Object Id, ProcessName, Path | ConvertTo-Json -Compress"
+        "$p = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith('" + str(INSTALL_DIR) + "', 'OrdinalIgnoreCase') } "
+        "| Select-Object Id, ProcessName, Path); ConvertTo-Json -InputObject $p -Compress"
     )
     return ps_json(command)
 
@@ -267,6 +268,8 @@ def same_version(file_version, version):
         return False
     if file_version == version:
         return True
+    # A prerelease version (for example 0.2.2-test.2) has no four-part Windows form; its numeric core must match.
+    version = version.split("-", 1)[0]
     left, right = file_version.split("."), version.split(".")
     if not all(part.isdigit() for part in left + right) or max(len(left), len(right)) > 4:
         return False
@@ -328,8 +331,9 @@ def directory_names(root):
 def installer_processes(stem, programs_root):
     """Processes still running from the installer's own name or from the per-user Programs folder."""
     command = (
-        "Get-Process | Where-Object { ($_.ProcessName -eq '" + stem + "') -or ($_.Path -and $_.Path.StartsWith('"
-        + str(programs_root) + "', 'OrdinalIgnoreCase')) } | Select-Object Id, ProcessName | ConvertTo-Json -Compress"
+        "$p = @(Get-Process | Where-Object { ($_.ProcessName -eq '" + stem + "') -or ($_.Path -and $_.Path.StartsWith('"
+        + str(programs_root) + "', 'OrdinalIgnoreCase')) } | Select-Object Id, ProcessName); "
+        "ConvertTo-Json -InputObject $p -Compress"
     )
     return ps_json(command)
 
@@ -479,7 +483,15 @@ def wait_for_text(text, timeout, description):
         if window is not None and normalize(text) in page_text(window):
             return window
         return None
-    return wait_for(visible, timeout, description)
+    try:
+        return wait_for(visible, timeout, description)
+    except RuntimeError as error:
+        # Observation only: the visible text at the timeout and the app's own console output, sanitized.
+        try:
+            shown = sanitize(page_text(app_window()))[-600:] if app_window() is not None else "no app window"
+        except Exception as read_error:
+            shown = f"unavailable: {type(read_error).__name__}"
+        raise RuntimeError(f"{error}; visible text at the timeout: {shown!r}; app output tail: {stdio_tail()!r}") from error
 
 
 def click_button(name, timeout):
@@ -578,9 +590,10 @@ def wait_for_relaunched_update(exe, installer_stem, version, evidence):
     """The installer has finished, the installed executable reports the new version, and the app is running again."""
     def ready():
         installer_running = ps_json(
-            "Get-Process -Name '" + installer_stem + "' -ErrorAction SilentlyContinue | Select-Object Id, ProcessName | ConvertTo-Json -Compress"
+            "$p = @(Get-Process -Name '" + installer_stem + "' -ErrorAction SilentlyContinue | Select-Object Id, ProcessName); "
+            "ConvertTo-Json -InputObject $p -Compress"
         )
-        if installer_running or safe_file_version(exe) != version:
+        if installer_running or not same_version(safe_file_version(exe), version):
             return None
         return app_processes() or None
     relaunched = wait_for(ready, TIMEOUTS["installer"], f"the installer to finish and the updater to relaunch v{version}", interval=5)
@@ -690,7 +703,31 @@ def run_proof(evidence):
     evidence["app_data_root"] = "roaming shell folder"
     v1_version = os.environ["V1_TAG"].lstrip("v")
     v2_version = os.environ["V2_TAG"].lstrip("v")
-    publisher = os.environ["WINDOWS_PUBLISHER_NAME"]
+    # Exactly one mode. The signed proof needs the owner's publisher and verifies signatures. The unsigned preview is
+    # an explicit opt-in: it never verifies a publisher, is recorded as unsigned, and must use a loopback feed.
+    publisher = os.environ.get("WINDOWS_PUBLISHER_NAME") or None
+    unsigned = os.environ.get("UNSIGNED_PREVIEW") == "1"
+    if unsigned == (publisher is not None):
+        raise RuntimeError("Set exactly one mode: WINDOWS_PUBLISHER_NAME for the signed proof, or UNSIGNED_PREVIEW=1 for the unsigned preview")
+    if unsigned:
+        # Two explicit feeds only: the disposable loopback feed, or the template's GitHub Releases for test prereleases.
+        feed_mode = os.environ.get("UPDATE_FEED", "loopback")
+        if feed_mode == "loopback":
+            feed = os.environ.get("FEED_URL", "")
+            if not feed.startswith("http://127.0.0.1:"):
+                raise RuntimeError("The unsigned preview requires a loopback feed URL on 127.0.0.1")
+        elif feed_mode == "github-test-prerelease":
+            for tag in (os.environ["V1_TAG"], os.environ["V2_TAG"]):
+                if not re.fullmatch(r"v\d+\.\d+\.\d+-test\.\d+", tag):
+                    raise RuntimeError(f"{tag} is not an explicit test prerelease tag")
+            feed = "https://github.com/deessejs/complete-electron-template/releases"
+        else:
+            raise RuntimeError(f"Unknown UPDATE_FEED mode: {feed_mode}")
+        evidence["build_kind"] = "unsigned-preview"
+        evidence["update_feed"] = feed_mode
+        evidence["feed_url"] = feed
+    else:
+        evidence["build_kind"] = "signed"
     expected_v2_text = os.environ["EXPECTED_V2_TEXT"]
     installer_v2 = Path(os.environ["V2_INSTALLER"])
 

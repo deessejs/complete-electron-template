@@ -157,4 +157,11 @@ assert.ok(updateHarness.includes('if entry["view"] != "current-user"'), 'the pro
 assert.ok(registryTest.includes('CreateKeyEx') && registryTest.includes('DeleteKey') && registryTest.includes('FIXTURE') && !registryTest.includes('print(entry'), 'the registry contract test must create and delete only its own fixtures and list no unrelated entries')
 assert.ok(releaseDesktop.indexOf('scripts/test-windows-registry-enumeration.py') < releaseDesktop.indexOf('scripts/windows-installer-smoke.py'), 'the registry contract must be checked before the smoke runs')
 
+// Update path stays default-off: the harness takes exactly one mode, the app's loopback and prerelease options are
+// reachable only from a CI-prepared build, and the signed proof keeps its publisher requirement and signature check.
+const mainProcess = await read('apps/desktop/src/main/index.ts')
+assert.ok(updateHarness.includes('Set exactly one mode') && updateHarness.includes('"unsigned-preview"'), 'the proof harness must fail closed unless exactly one mode is chosen, and record the unsigned mode')
+assert.ok(mainProcess.includes("url.hostname === '127.0.0.1'") && mainProcess.includes("provider: 'github', owner: updateOwner, repo: updateRepo") && mainProcess.includes("if (previewFeedUrl !== '') {"), 'the main process must use the GitHub feed unless a loopback feed is set by a CI-prepared build')
+assert.ok(updateProof.includes('WINDOWS_PUBLISHER_NAME') && updateProof.includes('verify-desktop-signature.ps1'), 'the signed proof keeps its publisher requirement and signature check')
+
 console.log('Release-flow contract, token scope, default-off gate, and validation ordering are valid.')
