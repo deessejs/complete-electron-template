@@ -184,6 +184,13 @@ function Op-WindowState($Request) {
 
 # Failure evidence only: a PNG of the app window as it is on screen, and the UI Automation elements the helper can see.
 Add-Type -AssemblyName System.Drawing
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class ProofMsaa {
+  [DllImport("oleacc.dll")] public static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint dwObjectID, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out object ppvObject);
+}
+"@
 function Op-Observe($Request) {
   $state = Get-AppStateByDirectory ([string]$Request.dir)
   if ($null -eq $state -or $null -eq $state.window) { return @{ found = $false } }
@@ -200,6 +207,7 @@ function Op-Observe($Request) {
     $bitmap.Dispose()
   }
   $elements = @()
+  $renderHandles = @()
   foreach ($element in Get-Descendants $state.window) {
     if ($elements.Count -ge 400) { break }
     $elements += [pscustomobject]@{
@@ -207,8 +215,47 @@ function Op-Observe($Request) {
       name = [string]$element.Current.Name
       class = [string]$element.Current.ClassName
     }
+    if ([string]$element.Current.ClassName -eq 'Chrome_RenderWidgetHostHWND') {
+      $renderHandles += [int64]$element.Current.NativeWindowHandle
+    }
   }
-  @{ found = $true; width = $width; height = $height; elements = @($elements) }
+  # The same window's content through the older accessibility interface (MSAA, oleacc.dll). Read-only, failure path only.
+  $msaa = @()
+  foreach ($handle in $renderHandles) {
+    try {
+      $acc = $null
+      $iid = [Guid]'618736E0-3C3D-11CF-810C-00AA00389B71'
+      $hr = [ProofMsaa]::AccessibleObjectFromWindow([IntPtr]::new($handle), 0xFFFFFFFC, [ref]$iid, [ref]$acc)
+      if ($hr -ne 0 -or $null -eq $acc) { $msaa += @{ handle = $handle; error = "AccessibleObjectFromWindow hr=$hr" }; continue }
+      $budget = @{ left = 300 }
+      $nodes = Read-MsaaNode $acc 0 $budget
+      $msaa += @{ handle = $handle; root = [string]$acc.accName(0); nodes = @($nodes) }
+    } catch {
+      $msaa += @{ handle = $handle; error = "$($_.Exception.GetType().Name): $($_.Exception.Message)" }
+    }
+  }
+  @{ found = $true; width = $width; height = $height; elements = @($elements); msaa = @($msaa) }
+}
+
+function Read-MsaaNode($Acc, [int]$Depth, $Budget) {
+  $nodes = @()
+  if ($Depth -gt 6) { return ,$nodes }
+  $count = 0
+  try { $count = [int]$Acc.accChildCount } catch { return ,$nodes }
+  for ($i = 1; $i -le $count -and $Budget.left -gt 0; $i++) {
+    $Budget.left--
+    $name = ''
+    $role = 0
+    $child = $null
+    try { $name = [string]$Acc.accName($i) } catch {}
+    try { $role = [int]$Acc.accRole($i) } catch {}
+    try { $child = $Acc.accChild($i) } catch {}
+    $nodes += [pscustomobject]@{ depth = $Depth; name = $name; role = $role }
+    if ($null -ne $child -and -not ($child -is [int])) {
+      $nodes += Read-MsaaNode $child ($Depth + 1) $Budget
+    }
+  }
+  return ,$nodes
 }
 
 function Op-Hung($Request) {
