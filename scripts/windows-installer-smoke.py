@@ -9,11 +9,12 @@ switch, no listener, no product hook), and drives it only through Windows UI Aut
    version in apps/desktop/package.json. Nothing is assumed about which name NSIS writes.
 2. Requires a clean runner: no uninstall registration with an expected name exists before the install.
 3. Snapshots every uninstall entry (all explicit registry views) and the real shell folders.
-4. Runs the installer silently with /S only and records its exit code. It waits, bounded, for the installer's own
+4. Runs the installer silently into a custom directory (/S /D=<dir>, the same form the update proof uses) and records
+   its exit code. It waits, bounded, for the installer's own
    processes and any process running from the per-user Programs folder to finish.
 5. Identifies the installation through the shared harness: a registration that did not exist in the snapshot, named
    exactly as the product or the product plus the version, carrying the built version, whose recorded locations
-   agree with the expected per-user folder. That folder must hold exactly one application executable whose
+   agree with the custom install directory. That directory must hold exactly one application executable whose
    ProductVersion is the built version. Anything else fails; there is no loose name fallback.
 6. Starts the app with no extra arguments. UI Automation must see a control named "Settings" (no silent fallback).
 7. Discovers the database by diffing the Roaming app-data folder (the shell folder Electron uses) across the first
@@ -62,11 +63,14 @@ def install_preview(installer, identity, evidence, state):
     evidence["known_folders"] = roots
     evidence["environment_local_appdata"] = os.environ.get("LOCALAPPDATA")
     programs_root = Path(roots["local_appdata"]) / "Programs"
-    # The per-user install folder is named from the package name (the electron-builder app name), not productName.
-    # The run that produced this rule wrote DisplayIcon and UninstallString under Programs\desktop\ while the
-    # executable is named after productName. Every trusted source must still agree with this folder.
-    expected_folder = programs_root / package_metadata()[0]
+    # The install goes to a custom directory with /D=, exactly as the update proof installs v1 and v2. The registration
+    # must then name that directory in every trusted source. NSIS requires /D= to be the last argument, unquoted.
+    custom_dir = RUNNER_TEMP / "preview-custom-install"
+    if custom_dir.exists():
+        raise RuntimeError("The custom install directory already exists; the smoke requires a clean runner")
+    expected_folder = custom_dir
     evidence["expected_install_folder"] = str(expected_folder)
+    install_arguments = ["/S", f"/D={custom_dir}"]
 
     before = proof.uninstall_snapshot()
     state["before"] = before
@@ -75,11 +79,11 @@ def install_preview(installer, identity, evidence, state):
     dirs_before = {name: set(proof.directory_names(path)) for name, path in roots.items()}
 
     started = proof.now()
-    completed = subprocess.run([str(installer), "/S"], timeout=proof.TIMEOUTS["installer"],
+    completed = subprocess.run([str(installer), *install_arguments], timeout=proof.TIMEOUTS["installer"],
                                env=proof.clean_env(), check=False)
     evidence["installer"] = {
         "file": installer.name,
-        "arguments": ["/S"],
+        "arguments": install_arguments,
         "exit_code": completed.returncode,
         "started_at": started,
         "finished_at": proof.now(),
