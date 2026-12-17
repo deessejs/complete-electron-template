@@ -110,7 +110,10 @@
         "typescript/prefer-for-of": "warn",
         "typescript/require-await": "warn",
         "typescript/no-unnecessary-condition": "error",
-        "typescript/no-unnecessary-type-assertion": "error"
+        "typescript/no-unnecessary-type-assertion": "error",
+        "typescript/no-floating-promises": "off",
+        "typescript/restrict-template-expressions": "off",
+        "typescript/no-base-to-string": "off"
       }
     }
   ]
