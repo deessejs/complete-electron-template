@@ -1,5 +1,9 @@
 # Complete Electron Template
 
+![Complete Electron Template installed on Windows x64, showing its default Projects screen with the sidebar, a Test Ping button and a Create User form](assets/screenshots/windows-app-default-screen.png)
+
+_The installed Windows x64 build's default screen on a fresh profile, captured from the unsigned NSIS installer built by CI._
+
 Generate and launch the desktop app with Node 22.16 or newer, pnpm 9.15.0 and the published DeesseJS CLI available on your PATH. The public template requires network access during initialization.
 
 ```sh
