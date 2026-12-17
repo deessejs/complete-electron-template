@@ -36,28 +36,59 @@ public static class ProofNative {
 $UninstallPath = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
 $FixturePattern = '^SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ci-fixture-[a-z-]+-[0-9a-f]{32}$'
 $Root = [System.Windows.Automation.AutomationElement]::RootElement
-$AnyCondition = [System.Windows.Automation.Condition]::TrueCondition
-$ChildrenScope = [System.Windows.Automation.TreeScope]::Children
-$DescendantsScope = [System.Windows.Automation.TreeScope]::Descendants
+$ControlWalker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
 $ButtonName = 'ControlType.Button'
 
+# Tree walking follows the control view one element at a time, the way pywinauto does. A FindAll over the raw view
+# did not expose the app's web content.
+function Get-Descendants($Element) {
+  $found = New-Object System.Collections.Generic.List[System.Windows.Automation.AutomationElement]
+  $stack = New-Object System.Collections.Generic.Stack[System.Windows.Automation.AutomationElement]
+  $stack.Push($Element)
+  while ($stack.Count -gt 0) {
+    $current = $stack.Pop()
+    $child = $ControlWalker.GetFirstChild($current)
+    while ($null -ne $child) {
+      $found.Add($child)
+      $stack.Push($child)
+      $child = $ControlWalker.GetNextSibling($child)
+    }
+  }
+  return ,$found
+}
+
+# Registers a UI Automation event handler on the desktop. Chromium builds its accessibility tree only for clients that
+# listen for UI Automation events, so every wait process registers one before it looks for content.
+$ProbeHandler = $null
+function Register-UiaListener {
+  if ($null -ne $script:ProbeHandler) { return }
+  $script:ProbeHandler = [System.Windows.Automation.AutomationEventHandler]{ param($sender, $eventArgs) }
+  [System.Windows.Automation.Automation]::AddAutomationEventHandler(
+    [System.Windows.Automation.WindowPattern]::WindowOpenedEvent, $Root,
+    [System.Windows.Automation.TreeScope]::Subtree, $script:ProbeHandler)
+}
+
 function Get-AppWindow([object[]]$ProcessIds) {
-  foreach ($window in $Root.FindAll($ChildrenScope, $AnyCondition)) {
-    if ($ProcessIds -contains $window.Current.ProcessId) { return $window }
+  $child = $ControlWalker.GetFirstChild($Root)
+  while ($null -ne $child) {
+    if ($ProcessIds -contains $child.Current.ProcessId) { return $child }
+    $child = $ControlWalker.GetNextSibling($child)
   }
   return $null
 }
 
 function Get-TopLevelWindows([object[]]$ProcessIds) {
   $list = @()
-  foreach ($window in $Root.FindAll($ChildrenScope, $AnyCondition)) {
-    if ($ProcessIds -contains $window.Current.ProcessId) {
+  $child = $ControlWalker.GetFirstChild($Root)
+  while ($null -ne $child) {
+    if ($ProcessIds -contains $child.Current.ProcessId) {
       $list += [pscustomobject]@{
-        title = [string]$window.Current.Name
-        class = [string]$window.Current.ClassName
-        pid = [int]$window.Current.ProcessId
+        title = [string]$child.Current.Name
+        class = [string]$child.Current.ClassName
+        pid = [int]$child.Current.ProcessId
       }
     }
+    $child = $ControlWalker.GetNextSibling($child)
   }
   return ,$list
 }
@@ -73,6 +104,10 @@ function Click-Center($Element) {
   [void][ProofNative]::SetCursorPos([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2))
   [ProofNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
   [ProofNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+}
+
+function Normalize-Text([string]$Text) {
+  return (($Text -replace '\s+', ' ').Trim())
 }
 
 function Op-KnownFolder($Request) {
@@ -153,7 +188,7 @@ function Op-WindowState($Request) {
   $window = Get-AppWindow $pids
   if ($null -eq $window) { return @{ found = $false; windows = $windows; names = @() } }
   $names = @()
-  foreach ($element in $window.FindAll($DescendantsScope, $AnyCondition)) { $names += [string]$element.Current.Name }
+  foreach ($element in Get-Descendants $window) { $names += [string]$element.Current.Name }
   $handle = [IntPtr]::new([int64]$window.Current.NativeWindowHandle)
   @{
     found = $true
@@ -172,7 +207,7 @@ function Op-ClickButton($Request) {
   $window = Get-AppWindow @($Request.pids)
   if ($null -eq $window) { return @{ clicked = $false } }
   $name = [string]$Request.name
-  foreach ($element in $window.FindAll($DescendantsScope, $AnyCondition)) {
+  foreach ($element in Get-Descendants $window) {
     if ($element.Current.ControlType.ProgrammaticName -eq $ButtonName -and $element.Current.Name -eq $name) {
       $element.SetFocus()
       Click-Center $element
@@ -188,7 +223,7 @@ function Op-CloseWindow($Request) {
   # A user closes the window: its Close caption control when UI Automation exposes one, otherwise Alt+F4 sent to the
   # focused app window. A close request sent to the process was observed not to close this window.
   $closeControl = $null
-  foreach ($element in $window.FindAll($DescendantsScope, $AnyCondition)) {
+  foreach ($element in Get-Descendants $window) {
     if ($element.Current.ControlType.ProgrammaticName -eq $ButtonName -and $element.Current.Name -eq 'Close') { $closeControl = $element; break }
   }
   if ($null -ne $closeControl) {
@@ -201,36 +236,6 @@ function Op-CloseWindow($Request) {
   @{ method = 'alt-f4 on the focused app window' }
 }
 
-function Op-FixtureCreate($Request) {
-  if ([string]$Request.key -notmatch $FixturePattern) { throw 'refusing to write outside the CI fixture namespace' }
-  $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey([string]$Request.key)
-  try {
-    foreach ($property in $Request.values.PSObject.Properties) {
-      $key.SetValue($property.Name, [string]$property.Value, [Microsoft.Win32.RegistryValueKind]::String)
-    }
-  } finally { $key.Close() }
-  @{ created = $true }
-}
-
-function Op-FixtureDelete($Request) {
-  $path = [string]$Request.key
-  if ($path -notmatch $FixturePattern) { throw 'refusing to delete outside the CI fixture namespace' }
-  $separator = $path.LastIndexOf('\')
-  $parentPath = $path.Substring(0, $separator)
-  $leaf = $path.Substring($separator + 1)
-  $parent = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($parentPath, $true)
-  if ($null -eq $parent) { throw 'fixture parent key is missing' }
-  try {
-    if ($parent.GetSubKeyNames() -contains $leaf) { $parent.DeleteSubKey($leaf) }
-    if ($null -ne $parent.OpenSubKey($leaf, $false)) { throw 'a fixture key was not removed' }
-  } finally { $parent.Close() }
-  @{ deleted = $true }
-}
-
-function Normalize-Text([string]$Text) {
-  return (($Text -replace '\s+', ' ').Trim())
-}
-
 # The UI Automation client must stay connected while Chromium builds the app's accessibility tree, so every wait for
 # UI text or a button runs inside one helper process: a fresh client per poll never sees the page content.
 function Get-AppStateByDirectory([string]$Directory) {
@@ -240,11 +245,12 @@ function Get-AppStateByDirectory([string]$Directory) {
   $window = Get-AppWindow $pids
   if ($null -eq $window) { return $null }
   $names = @()
-  foreach ($element in $window.FindAll($DescendantsScope, $AnyCondition)) { $names += [string]$element.Current.Name }
+  foreach ($element in Get-Descendants $window) { $names += [string]$element.Current.Name }
   return [pscustomobject]@{ window = $window; names = @($names) }
 }
 
 function Op-WaitText($Request) {
+  Register-UiaListener
   $text = [string]$Request.text
   $wanted = Normalize-Text $text
   $byName = ([string]$Request.match -eq 'name')
@@ -274,6 +280,7 @@ function Op-WaitText($Request) {
 }
 
 function Op-WaitClick($Request) {
+  Register-UiaListener
   $name = [string]$Request.name
   $deadline = (Get-Date).AddSeconds([double]$Request.timeoutSeconds)
   $lastError = $null
@@ -281,7 +288,7 @@ function Op-WaitClick($Request) {
     try {
       $state = Get-AppStateByDirectory ([string]$Request.dir)
       if ($null -ne $state) {
-        foreach ($element in $state.window.FindAll($DescendantsScope, $AnyCondition)) {
+        foreach ($element in Get-Descendants $state.window) {
           if ($element.Current.ControlType.ProgrammaticName -eq $ButtonName -and $element.Current.Name -eq $name) {
             $element.SetFocus()
             Click-Center $element
@@ -297,6 +304,32 @@ function Op-WaitClick($Request) {
     Start-Sleep -Seconds 2
   }
   @{ clicked = $false; lastError = $lastError }
+}
+
+function Op-FixtureCreate($Request) {
+  if ([string]$Request.key -notmatch $FixturePattern) { throw 'refusing to write outside the CI fixture namespace' }
+  $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey([string]$Request.key)
+  try {
+    foreach ($property in $Request.values.PSObject.Properties) {
+      $key.SetValue($property.Name, [string]$property.Value, [Microsoft.Win32.RegistryValueKind]::String)
+    }
+  } finally { $key.Close() }
+  @{ created = $true }
+}
+
+function Op-FixtureDelete($Request) {
+  $path = [string]$Request.key
+  if ($path -notmatch $FixturePattern) { throw 'refusing to delete outside the CI fixture namespace' }
+  $separator = $path.LastIndexOf('\')
+  $parentPath = $path.Substring(0, $separator)
+  $leaf = $path.Substring($separator + 1)
+  $parent = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($parentPath, $true)
+  if ($null -eq $parent) { throw 'fixture parent key is missing' }
+  try {
+    if ($parent.GetSubKeyNames() -contains $leaf) { $parent.DeleteSubKey($leaf) }
+    if ($null -ne $parent.OpenSubKey($leaf, $false)) { throw 'a fixture key was not removed' }
+  } finally { $parent.Close() }
+  @{ deleted = $true }
 }
 
 try {
