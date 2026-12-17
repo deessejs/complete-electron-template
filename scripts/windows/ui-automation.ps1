@@ -399,8 +399,10 @@ function Op-CloseWindow($Request) {
     Click-Center $closeControl
     return @{ method = 'close control' }
   }
+  # The window itself cannot take UI Automation focus here (the run failed on SetFocus with "Target element cannot
+  # receive focus"); bringing it to the foreground is enough for the keyboard close.
   [void][ProofNative]::SetForegroundWindow([IntPtr]::new([int64]$window.Current.NativeWindowHandle))
-  $window.SetFocus()
+  Start-Sleep -Milliseconds 300
   [System.Windows.Forms.SendKeys]::SendWait('%{F4}')
   @{ method = 'alt-f4 on the focused app window' }
 }
