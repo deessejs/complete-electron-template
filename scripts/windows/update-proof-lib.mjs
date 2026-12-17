@@ -81,11 +81,12 @@ export async function waitFor(predicate, timeoutSeconds, description, intervalMs
 
 // ---- Windows helper (ui-automation.ps1) ----
 
-export function runWindows(request) {
+// `timeoutSeconds` bounds one helper call. Waits inside the helper pass their own timeout plus a margin.
+export function runWindows(request, timeoutSeconds = 120) {
   const result = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT_PATH], {
     input: JSON.stringify(request),
     encoding: 'utf8',
-    timeout: 120_000,
+    timeout: timeoutSeconds * 1000,
   })
   if (result.error) throw result.error
   if (result.status !== 0) {
@@ -370,32 +371,24 @@ export function pageText(state) {
   return normalizeText((state.names ?? []).filter(Boolean).join(' '))
 }
 
-export async function waitForText(ctx, text, timeoutSeconds, description) {
-  const wanted = normalizeText(text)
-  try {
-    return await waitFor(() => {
-      const state = windowState(ctx)
-      return state !== null && pageText(state).includes(wanted) ? state : null
-    }, timeoutSeconds, description)
-  } catch (error) {
-    // Observation only: the visible text at the timeout and the app's own console output, sanitized.
-    let shown
-    try {
-      const state = windowState(ctx)
-      shown = state === null ? 'no app window' : sanitize(pageText(state)).slice(-600)
-    } catch (readError) {
-      shown = `unavailable: ${readError.name}`
-    }
-    throw new Error(`${error.message}; visible text at the timeout: ${JSON.stringify(shown)}; app output tail: ${JSON.stringify(stdioTail(ctx))}`, { cause: error })
-  }
+// Waits inside one helper process (see wait-text in ui-automation.ps1). match 'name' needs an element whose exact name
+// is the text; match 'text' needs the text inside the window's visible text. Failure reports what was visible.
+export function waitForText(ctx, text, timeoutSeconds, description, match = 'text') {
+  const result = runWindows({ op: 'wait-text', dir: ctx.installDir, text, match, timeoutSeconds }, timeoutSeconds + 60)
+  if (result.found) return true
+  const shown = sanitize(normalizeText(result.observed ?? '')).slice(-600)
+  throw new Error(`Timed out after ${timeoutSeconds}s waiting for ${description}` +
+    `${result.lastError ? ` (last error: ${result.lastError})` : ''}; visible text at the timeout: ${JSON.stringify(shown)}; ` +
+    `app output tail: ${JSON.stringify(stdioTail(ctx))}`)
 }
 
-export async function clickButton(ctx, name, timeoutSeconds) {
-  return waitFor(() => {
-    const pids = appProcesses(ctx).map((process) => process.Id)
-    if (pids.length === 0) return null
-    return runWindows({ op: 'click-button', pids, name }).clicked ? true : null
-  }, timeoutSeconds, `the '${name}' button`)
+export function clickButton(ctx, name, timeoutSeconds) {
+  const result = runWindows({ op: 'wait-click', dir: ctx.installDir, name, timeoutSeconds }, timeoutSeconds + 60)
+  if (!result.clicked) {
+    throw new Error(`Timed out after ${timeoutSeconds}s waiting for the '${name}' button` +
+      `${result.lastError ? ` (last error: ${result.lastError})` : ''}`)
+  }
+  return true
 }
 
 export async function closeAppInOrder(ctx, evidence, label) {

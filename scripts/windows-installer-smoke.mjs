@@ -51,7 +51,7 @@ import {
   stopAfterFailure,
   uninstallSnapshot,
   waitFor,
-  windowState,
+  waitForText,
   cleanEnv,
 } from './windows/update-proof-lib.mjs'
 
@@ -59,13 +59,9 @@ const SETTINGS_NAME = 'Settings'
 const RUNNER_TEMP = process.env.RUNNER_TEMP
 if (!RUNNER_TEMP) throw new Error('RUNNER_TEMP must be set by the runner')
 
-function settingsVisible(ctx) {
-  const state = windowState(ctx)
-  return state !== null && state.names.includes(SETTINGS_NAME) ? true : null
-}
-
-async function waitForSettings(ctx, description) {
-  await waitFor(() => settingsVisible(ctx), TIMEOUTS.window, description)
+// Exact element name, inside one UI Automation session (see waitForText in the shared library).
+function waitForSettings(ctx, description) {
+  waitForText(ctx, SETTINGS_NAME, TIMEOUTS.window, description, 'name')
 }
 
 async function installPreview(installer, identity, evidence, state, ctx) {
@@ -141,7 +137,7 @@ async function runSmoke(installer, identity, evidence, state, ctx) {
 
   const databasesBefore = appDatabases(ctx)
   launchApp(ctx, exe)
-  await waitForSettings(ctx, 'the Settings control to be visible through UI Automation')
+  waitForSettings(ctx, 'the Settings control to be visible through UI Automation')
   event(evidence, 'Settings visible through UI Automation on first launch')
   const created = [...appDatabases(ctx)].filter((path) => !databasesBefore.has(path))
   if (created.length !== 1) throw new Error(`Expected the first launch to create exactly one app database, found ${created.length}`)
@@ -155,7 +151,7 @@ async function runSmoke(installer, identity, evidence, state, ctx) {
   event(evidence, 'wrote the sentinel row while no app process was running')
 
   launchApp(ctx, exe)
-  await waitForSettings(ctx, 'the Settings control after relaunch')
+  waitForSettings(ctx, 'the Settings control after relaunch')
   event(evidence, 'Settings visible through UI Automation after relaunch')
   if (!sameSet(appDatabases(ctx), new Set([database]))) {
     throw new Error(`Expected the same single database after relaunch, found ${JSON.stringify([...appDatabases(ctx)].sort())}`)

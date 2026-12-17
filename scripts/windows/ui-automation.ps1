@@ -227,6 +227,78 @@ function Op-FixtureDelete($Request) {
   @{ deleted = $true }
 }
 
+function Normalize-Text([string]$Text) {
+  return (($Text -replace '\s+', ' ').Trim())
+}
+
+# The UI Automation client must stay connected while Chromium builds the app's accessibility tree, so every wait for
+# UI text or a button runs inside one helper process: a fresh client per poll never sees the page content.
+function Get-AppStateByDirectory([string]$Directory) {
+  if ([string]::IsNullOrWhiteSpace($Directory)) { throw 'refusing to match processes with an empty install folder' }
+  $pids = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($Directory, 'OrdinalIgnoreCase') } | ForEach-Object { [int]$_.Id })
+  if ($pids.Count -eq 0) { return $null }
+  $window = Get-AppWindow $pids
+  if ($null -eq $window) { return $null }
+  $names = @()
+  foreach ($element in $window.FindAll($DescendantsScope, $AnyCondition)) { $names += [string]$element.Current.Name }
+  return [pscustomobject]@{ window = $window; names = @($names) }
+}
+
+function Op-WaitText($Request) {
+  $text = [string]$Request.text
+  $wanted = Normalize-Text $text
+  $byName = ([string]$Request.match -eq 'name')
+  $deadline = (Get-Date).AddSeconds([double]$Request.timeoutSeconds)
+  $observed = ''
+  $lastError = $null
+  while ($true) {
+    try {
+      $state = Get-AppStateByDirectory ([string]$Request.dir)
+      if ($null -ne $state) {
+        $observed = Normalize-Text (($state.names | Where-Object { $_ }) -join ' ')
+        if ($byName) {
+          $matched = @($state.names | Where-Object { $_ -ceq $text }).Count -gt 0
+        } else {
+          $matched = $observed.Contains($wanted)
+        }
+        if ($matched) { return @{ found = $true } }
+      }
+      $lastError = $null
+    } catch {
+      $lastError = "$($_.Exception.GetType().Name): $($_.Exception.Message)"
+    }
+    if ((Get-Date) -ge $deadline) { break }
+    Start-Sleep -Seconds 2
+  }
+  @{ found = $false; observed = $observed; lastError = $lastError }
+}
+
+function Op-WaitClick($Request) {
+  $name = [string]$Request.name
+  $deadline = (Get-Date).AddSeconds([double]$Request.timeoutSeconds)
+  $lastError = $null
+  while ($true) {
+    try {
+      $state = Get-AppStateByDirectory ([string]$Request.dir)
+      if ($null -ne $state) {
+        foreach ($element in $state.window.FindAll($DescendantsScope, $AnyCondition)) {
+          if ($element.Current.ControlType.ProgrammaticName -eq $ButtonName -and $element.Current.Name -eq $name) {
+            $element.SetFocus()
+            Click-Center $element
+            return @{ clicked = $true }
+          }
+        }
+      }
+      $lastError = $null
+    } catch {
+      $lastError = "$($_.Exception.GetType().Name): $($_.Exception.Message)"
+    }
+    if ((Get-Date) -ge $deadline) { break }
+    Start-Sleep -Seconds 2
+  }
+  @{ clicked = $false; lastError = $lastError }
+}
+
 try {
   $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
   $result = switch ([string]$request.op) {
@@ -240,6 +312,8 @@ try {
     'window-state' { Op-WindowState $request }
     'hung' { Op-Hung $request }
     'click-button' { Op-ClickButton $request }
+    'wait-text' { Op-WaitText $request }
+    'wait-click' { Op-WaitClick $request }
     'close-window' { Op-CloseWindow $request }
     'fixture-create' { Op-FixtureCreate $request }
     'fixture-delete' { Op-FixtureDelete $request }
