@@ -7,11 +7,6 @@ name: Template Windows update loopback proof (manual)
 # and the SQLite row that must survive.
 on:
   workflow_dispatch:
-  # TEMPORARY for this draft branch only: GitHub dispatches a manual workflow only from the default branch, so this
-  # branch-scoped push trigger starts the proof here. Remove it before any merge, or keep the manual trigger alone.
-  push:
-    branches:
-      - deessejs/remove-*-entirely
 
 permissions: {}
 
