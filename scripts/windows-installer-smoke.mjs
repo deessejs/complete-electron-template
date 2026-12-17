@@ -51,7 +51,8 @@ import {
   stopAfterFailure,
   uninstallSnapshot,
   waitFor,
-  waitForText,
+  visualFind,
+  visualClick,
   cleanEnv,
 } from './windows/update-proof-lib.mjs'
 
@@ -59,9 +60,17 @@ const SETTINGS_NAME = 'Settings'
 const RUNNER_TEMP = process.env.RUNNER_TEMP
 if (!RUNNER_TEMP) throw new Error('RUNNER_TEMP must be set by the runner')
 
-// Exact element name, inside one UI Automation session (see waitForText in the shared library).
-function waitForSettings(ctx, description) {
-  waitForText(ctx, SETTINGS_NAME, TIMEOUTS.window, description, 'name')
+// Settings is checked visually, from screenshots of the app window (see visualFind in the shared library):
+// 1. the sidebar entry is visible (a word "Settings" left of the content area);
+// 2. a real mouse click on that entry opens the Settings page;
+// 3. the page title "Settings" then appears in the content area, to the right of the sidebar.
+const SIDEBAR_WIDTH = 256
+function openSettingsPage(ctx, description) {
+  const entry = visualFind(ctx, SETTINGS_NAME, TIMEOUTS.window, `the Settings entry in the sidebar (${description})`, {
+    maxX: SIDEBAR_WIDTH - 1,
+  })
+  visualClick(ctx, entry)
+  visualFind(ctx, SETTINGS_NAME, TIMEOUTS.window, `the Settings page to open (${description})`, { minX: SIDEBAR_WIDTH })
 }
 
 async function installPreview(installer, identity, evidence, state, ctx) {
@@ -137,8 +146,8 @@ async function runSmoke(installer, identity, evidence, state, ctx) {
 
   const databasesBefore = appDatabases(ctx)
   launchApp(ctx, exe)
-  waitForSettings(ctx, 'the Settings control to be visible through UI Automation')
-  event(evidence, 'Settings visible through UI Automation on first launch')
+  openSettingsPage(ctx, 'first launch')
+  event(evidence, 'Settings entry visible in the window, opened by a real click, and its page title shown (first launch)')
   const created = [...appDatabases(ctx)].filter((path) => !databasesBefore.has(path))
   if (created.length !== 1) throw new Error(`Expected the first launch to create exactly one app database, found ${created.length}`)
   const database = created[0]
@@ -151,8 +160,8 @@ async function runSmoke(installer, identity, evidence, state, ctx) {
   event(evidence, 'wrote the sentinel row while no app process was running')
 
   launchApp(ctx, exe)
-  waitForSettings(ctx, 'the Settings control after relaunch')
-  event(evidence, 'Settings visible through UI Automation after relaunch')
+  openSettingsPage(ctx, 'after relaunch')
+  event(evidence, 'Settings entry visible in the window, opened by a real click, and its page title shown (after relaunch)')
   if (!sameSet(appDatabases(ctx), new Set([database]))) {
     throw new Error(`Expected the same single database after relaunch, found ${JSON.stringify([...appDatabases(ctx)].sort())}`)
   }

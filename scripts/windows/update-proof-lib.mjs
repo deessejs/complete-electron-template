@@ -83,9 +83,7 @@ export async function waitFor(predicate, timeoutSeconds, description, intervalMs
 
 // `timeoutSeconds` bounds one helper call. Waits inside the helper pass their own timeout plus a margin.
 export function runWindows(request, timeoutSeconds = 120) {
-  // -MTA: the UI Automation client runs in a multithreaded apartment, as the known-good client did. Windows
-  // PowerShell defaults to a single-threaded apartment.
-  const result = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-MTA', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT_PATH], {
+  const result = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT_PATH], {
     input: JSON.stringify(request),
     encoding: 'utf8',
     timeout: timeoutSeconds * 1000,
@@ -386,6 +384,26 @@ export function captureObservation(ctx) {
     notes.observation = `unavailable: ${error.name}: ${error.message}`
   }
   writeFileSync(join(ctx.diagDir, 'observation.json'), JSON.stringify(notes, null, 2), 'utf8')
+}
+
+// Visual wait: a word with exactly this text is read from a screenshot of the app window (Windows OCR inside the helper).
+// minX/maxX bound the word's position relative to the window's left edge. Returns a window-relative point for visualClick.
+export function visualFind(ctx, text, timeoutSeconds, description, { minX = 0, maxX = 0 } = {}) {
+  mkdirSync(ctx.diagDir, { recursive: true })
+  const result = runWindows({
+    op: 'visual-find', dir: ctx.installDir, text, minX, maxX, timeoutSeconds,
+    path: join(ctx.diagDir, 'visual-find.png'),
+  }, timeoutSeconds + 60)
+  if (result.found) return result
+  captureObservation(ctx)
+  const words = sanitize(JSON.stringify(result.observed ?? [])).slice(0, 1200)
+  throw new Error(`Timed out after ${timeoutSeconds}s waiting for ${description}` +
+    `${result.lastError ? ` (last error: ${result.lastError})` : ''}; words read from the window at the timeout: ${words}`)
+}
+
+// Real mouse input at the point found by visualFind, relative to the window's current position.
+export function visualClick(ctx, found) {
+  return runWindows({ op: 'click-at', dir: ctx.installDir, relX: found.relX, relY: found.relY })
 }
 
 export function waitForText(ctx, text, timeoutSeconds, description, match = 'text') {

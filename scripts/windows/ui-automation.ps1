@@ -191,6 +191,114 @@ public static class ProofMsaa {
   [DllImport("oleacc.dll")] public static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint dwObjectID, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out object ppvObject);
 }
 "@
+# Visual path: the app window read as pixels. Windows OCR (Windows.Media.Ocr, built into Windows 10 and later) reads
+# the words of a screenshot of the window; clicks are real mouse input at a position relative to the window, taken from
+# that screenshot. Nothing inside the app is read or called.
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$script:AsTaskOperation = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+  $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+} | Select-Object -First 1
+
+function Await-WinRt($Operation, [Type]$ResultType) {
+  $task = $script:AsTaskOperation.MakeGenericMethod($ResultType).Invoke($null, @($Operation))
+  $task.Wait()
+  return $task.Result
+}
+
+function Save-WindowPng($Rect, [string]$Path) {
+  $width = [int]$Rect.Width
+  $height = [int]$Rect.Height
+  $bitmap = New-Object System.Drawing.Bitmap -ArgumentList $width, $height
+  $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+  try {
+    $graphics.CopyFromScreen([int]$Rect.X, [int]$Rect.Y, 0, 0, $bitmap.Size)
+    $bitmap.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
+  } finally {
+    $graphics.Dispose()
+    $bitmap.Dispose()
+  }
+}
+
+function Read-WindowWords([string]$Path) {
+  $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+  $null = [Windows.Storage.FileAccessMode, Windows.Storage, ContentType = WindowsRuntime]
+  $null = [Windows.Storage.Streams.IRandomAccessStream, Windows.Storage, ContentType = WindowsRuntime]
+  $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
+  $null = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
+  $null = [Windows.Graphics.Imaging.BitmapPixelFormat, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
+  $null = [Windows.Graphics.Imaging.BitmapAlphaMode, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
+  $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+  $null = [Windows.Media.Ocr.OcrResult, Windows.Foundation, ContentType = WindowsRuntime]
+  $file = Await-WinRt ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Windows.Storage.StorageFile])
+  $stream = Await-WinRt ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+  $decoder = Await-WinRt ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+  $bitmap = Await-WinRt ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+  if ($bitmap.BitmapPixelFormat -ne [Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8) {
+    $bitmap = $bitmap.Convert([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8, [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied)
+  }
+  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+  if ($null -eq $engine) { throw 'Windows OCR has no engine for the user profile languages' }
+  $result = Await-WinRt ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+  $words = @()
+  foreach ($line in $result.Lines) {
+    foreach ($word in $line.Words) {
+      $r = $word.BoundingRect
+      $words += [pscustomobject]@{ text = [string]$word.Text; x = [double]$r.X; y = [double]$r.Y; w = [double]$r.Width; h = [double]$r.Height }
+    }
+  }
+  return ,$words
+}
+
+# Waits until a word with exactly this text is read from the window's screenshot. minX/maxX bound the word's x position
+# relative to the window's left edge (for example, the sidebar or the content area).
+function Op-VisualFind($Request) {
+  $text = [string]$Request.text
+  $minX = [double]$Request.minX
+  $maxX = [double]::MaxValue
+  if ([double]$Request.maxX -gt 0) { $maxX = [double]$Request.maxX }
+  $deadline = (Get-Date).AddSeconds([double]$Request.timeoutSeconds)
+  $observed = @()
+  $lastError = $null
+  while ($true) {
+    try {
+      $state = Get-AppStateByDirectory ([string]$Request.dir)
+      if ($null -ne $state -and $null -ne $state.window) {
+        Save-WindowPng $state.window.Current.BoundingRectangle ([string]$Request.path)
+        $words = Read-WindowWords ([string]$Request.path)
+        $observed = @($words | ForEach-Object { $_.text } | Select-Object -First 150)
+        foreach ($w in $words) {
+          if ($w.text -ceq $text -and $w.x -ge $minX -and $w.x -le $maxX) {
+            return @{ found = $true; relX = $w.x + $w.w / 2; relY = $w.y + $w.h / 2 }
+          }
+        }
+      }
+      $lastError = $null
+    } catch {
+      $lastError = "$($_.Exception.GetType().Name): $($_.Exception.Message)"
+    }
+    if ((Get-Date) -ge $deadline) { break }
+    Start-Sleep -Seconds 2
+  }
+  @{ found = $false; observed = $observed; lastError = $lastError }
+}
+
+# Brings the app window forward and clicks with real mouse input at a point relative to the window's current position.
+function Op-ClickAt($Request) {
+  $state = Get-AppStateByDirectory ([string]$Request.dir)
+  if ($null -eq $state -or $null -eq $state.window) { throw 'no app window to click in' }
+  $window = $state.window
+  [void][ProofNative]::SetForegroundWindow([IntPtr]::new([int64]$window.Current.NativeWindowHandle))
+  Start-Sleep -Milliseconds 300
+  $rect = $window.Current.BoundingRectangle
+  $x = [int]($rect.X + [double]$Request.relX)
+  $y = [int]($rect.Y + [double]$Request.relY)
+  if (-not [ProofNative]::SetCursorPos($x, $y)) { throw 'could not move the pointer' }
+  Start-Sleep -Milliseconds 100
+  [ProofNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+  [ProofNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+  @{ clicked = $true; x = $x; y = $y }
+}
+
 function Op-Observe($Request) {
   $state = Get-AppStateByDirectory ([string]$Request.dir)
   if ($null -eq $state -or $null -eq $state.window) { return @{ found = $false } }
@@ -404,6 +512,8 @@ try {
     'window-state' { Op-WindowState $request }
     'hung' { Op-Hung $request }
     'observe' { Op-Observe $request }
+    'visual-find' { Op-VisualFind $request }
+    'click-at' { Op-ClickAt $request }
     'click-button' { Op-ClickButton $request }
     'wait-text' { Op-WaitText $request }
     'wait-click' { Op-WaitClick $request }
