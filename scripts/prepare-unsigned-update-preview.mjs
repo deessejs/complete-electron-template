@@ -31,6 +31,13 @@ const packageJson = JSON.parse(await readFile(packagePath, 'utf8'))
 packageJson.version = version
 await writeFile(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`, 'utf8')
 
+// electron-builder writes the packaged app's resources/app-update.yml only when a publish target is configured. The
+// updater reads that file, so the preview build names the same loopback feed as its publish target. Nothing is uploaded.
+const builderPath = new URL('apps/desktop/electron-builder.json', root)
+const builder = JSON.parse(await readFile(builderPath, 'utf8'))
+builder.publish = [{ provider: 'generic', url: feed.href }]
+await writeFile(builderPath, `${JSON.stringify(builder, null, 2)}\n`, 'utf8')
+
 // Updates are enabled only for this CI build, and only against the loopback feed.
 await writeFile(new URL('apps/desktop/src/main/update-target.ts', root), [
   '// Written by the unsigned update preview workflow only. The committed default keeps updates disabled.',
