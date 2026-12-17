@@ -53,6 +53,8 @@ import {
   waitFor,
   waitForText,
   cleanEnv,
+  enableScreenReaderFlag,
+  restoreScreenReaderFlag,
 } from './windows/update-proof-lib.mjs'
 
 const SETTINGS_NAME = 'Settings'
@@ -134,6 +136,10 @@ async function installPreview(installer, identity, evidence, state, ctx) {
 
 async function runSmoke(installer, identity, evidence, state, ctx) {
   const exe = await installPreview(installer, identity, evidence, state, ctx)
+
+  // Expose the app's web content to UI Automation the way an assistive technology would; restored in main().
+  state.screenReaderBefore = enableScreenReaderFlag()
+  evidence.screen_reader_flag = { enabled_for_run: true, restored_after_run: false }
 
   const databasesBefore = appDatabases(ctx)
   launchApp(ctx, exe)
@@ -220,6 +226,10 @@ async function main() {
     log(`installer smoke failed: ${evidence.error}`)
     throw error
   } finally {
+    if (state.screenReaderBefore !== undefined) {
+      restoreScreenReaderFlag(state.screenReaderBefore)
+      evidence.screen_reader_flag.restored_after_run = true
+    }
     evidence.finished_at = nowIso()
     writeFileSync(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`, 'utf8')
   }

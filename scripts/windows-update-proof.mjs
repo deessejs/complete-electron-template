@@ -36,6 +36,8 @@ import {
   closeAppInOrder,
   collectDiagnostics,
   createContext,
+  enableScreenReaderFlag,
+  restoreScreenReaderFlag,
   event,
   identifyInstalledCopy,
   knownFolder,
@@ -83,7 +85,7 @@ async function waitForRelaunchedUpdate(ctx, exe, installerStem, version, evidenc
   event(evidence, `updater installed and relaunched v${version}`, { relaunched_processes: relaunched.length })
 }
 
-async function runProof(ctx, evidence) {
+async function runProof(ctx, evidence, state) {
   ctx.appData = knownFolder('roaming')
   evidence.app_data_root = 'roaming shell folder'
   const v1Version = requireEnv('V1_TAG').replace(/^v+/, '')
@@ -129,6 +131,9 @@ async function runProof(ctx, evidence) {
   const v1Key = evidence.installed_v1.registration.key
 
   // 1. First launch: the app creates its own database through its own migrations.
+  // Expose the app's web content to UI Automation the way an assistive technology would; restored in main().
+  state.screenReaderBefore = enableScreenReaderFlag()
+  evidence.screen_reader_flag = { enabled_for_run: true, restored_after_run: false }
   const databasesBefore = appDatabases(ctx)
   launchApp(ctx, exe)
   await waitForText(ctx, 'Settings', TIMEOUTS.window, 'the first page, which the app shows after its migrations')
@@ -200,8 +205,9 @@ async function main() {
     installDir: join(RUNNER_TEMP, 'update-proof-app'),
     diagDir: join(RUNNER_TEMP, 'update-proof-diagnostics'),
   })
+  const state = {}
   try {
-    await runProof(ctx, evidence)
+    await runProof(ctx, evidence, state)
     evidence.status = 'passed'
     log('proof passed')
   } catch (error) {
@@ -215,6 +221,10 @@ async function main() {
     log(`proof failed: ${evidence.error}`)
     throw error
   } finally {
+    if (state.screenReaderBefore !== undefined) {
+      restoreScreenReaderFlag(state.screenReaderBefore)
+      evidence.screen_reader_flag.restored_after_run = true
+    }
     evidence.finished_at = nowIso()
     writeFileSync(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`, 'utf8')
   }
