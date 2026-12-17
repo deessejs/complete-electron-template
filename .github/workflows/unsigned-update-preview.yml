@@ -67,10 +67,24 @@ jobs:
           $exe = Get-ChildItem -Path apps/desktop/release -Filter "*-setup-$env:V2_VERSION-x64.exe" | Select-Object -ExpandProperty FullName
           if (@($exe).Count -ne 1) { throw "Expected one v2 installer, found $(@($exe).Count)." }
           Copy-Item -LiteralPath $exe -Destination $feed
-          $latest = Join-Path apps/desktop/release 'latest.yml'
-          if (-not (Test-Path -LiteralPath $latest)) { throw 'The v2 build produced no latest.yml.' }
-          Copy-Item -LiteralPath $latest -Destination $feed
           Get-ChildItem -Path apps/desktop/release -Filter '*.blockmap' | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $feed }
+          # This build publishes nothing, so electron-builder writes no latest.yml. The feed metadata is written here from
+          # the actual v2 installer: its name, byte size, and SHA-512 in the format electron-updater reads.
+          $name = Split-Path -Leaf $exe
+          $bytes = [System.IO.File]::ReadAllBytes((Join-Path $feed $name))
+          $sha512 = [Convert]::ToBase64String([System.Security.Cryptography.SHA512]::HashData($bytes))
+          $releaseDate = (Get-Date).ToUniversalTime().ToString('o')
+          $metadata = @"
+          version: $env:V2_VERSION
+          files:
+            - url: $name
+              sha512: $sha512
+              size: $($bytes.Length)
+          path: $name
+          sha512: $sha512
+          releaseDate: '$releaseDate'
+          "@
+          Set-Content -LiteralPath (Join-Path $feed 'latest.yml') -Value $metadata -Encoding ascii
           Add-Content -Path $env:GITHUB_ENV -Value "V2_INSTALLER=$(Join-Path $feed (Split-Path -Leaf $exe))"
           Add-Content -Path $env:GITHUB_ENV -Value "FEED_DIR=$feed"
       - uses: actions/setup-python@v5
