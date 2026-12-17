@@ -11,7 +11,7 @@ on:
   # branch-scoped push trigger starts the proof here. Remove it before any merge, or keep the manual trigger alone.
   push:
     branches:
-      - deessejs/remove-python-entirely
+      - deessejs/remove-*-entirely
 
 permissions: {}
 
