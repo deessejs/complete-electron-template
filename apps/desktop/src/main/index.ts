@@ -319,3 +319,10 @@ app.on('before-quit', () => {
   if (quitForUpdate) return
   closeDataStores()
 })
+
+// Electron's default SIGINT handling exits the process directly. On Windows,
+// Ctrl+C from the dev console must go through app.quit() so before-quit can
+// close SQLite and the project database before electron-vite tears down Vite.
+if (process.platform === 'win32') {
+  process.on('SIGINT', () => app.quit())
+}
