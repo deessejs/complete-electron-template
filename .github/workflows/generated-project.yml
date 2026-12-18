@@ -46,6 +46,7 @@ jobs:
           test ! -e CLAUDE.md
           test ! -e .claude
           test -z "$(find . -name node_modules -prune -o \( -name CLAUDE.md -o -name .claude \) -print)"
+          test -z "$(find . -name node_modules -prune -o \( -name '*.py' -o -name 'requirements*.txt' -o -name Pipfile -o -name pyproject.toml -o -name setup.py \) -print)"
           test -d node_modules
           node scripts/check-generated-defaults.mjs
           node scripts/verify-release-flow-contract.mjs
@@ -63,15 +64,14 @@ jobs:
           cd complete-electron-template
           test -f deesse.json
           test -d node_modules
-      - name: Install the renderer automation driver
-        run: python3 -m pip install playwright==1.56.0
       - name: Launch and persist a setting across processes
+        # The renderer driver (playwright-core) is a root devDependency installed with the workspace; nothing extra is installed here.
         working-directory: ${{ runner.temp }}/electron-user/complete-electron-template
         env:
           ACCESSIBILITY_ENABLED: "1"
           QT_ACCESSIBILITY: "1"
           PEER_WORKSPACE: ${{ runner.temp }}/electron-peer/complete-electron-template
-        run: xvfb-run -a dbus-run-session -- python3 scripts/ci-desktop-smoke.py
+        run: xvfb-run -a dbus-run-session -- node scripts/ci-desktop-smoke.mjs
       - name: Smoke-test packaged Electron on Linux
         working-directory: ${{ runner.temp }}/electron-user/complete-electron-template
         env:
@@ -82,4 +82,4 @@ jobs:
           export RUNNER_TEMP="$(mktemp -d)"
           executable=$(find apps/desktop/release/linux-unpacked -maxdepth 1 -type f -executable ! -name '*.so*' ! -name 'chrome*' -print -quit)
           test -n "$executable"
-          xvfb-run -a dbus-run-session -- python3 scripts/ci-desktop-smoke.py "$executable"
+          xvfb-run -a dbus-run-session -- node scripts/ci-desktop-smoke.mjs "$executable"

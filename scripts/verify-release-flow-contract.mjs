@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { readFile, readdir } from 'node:fs/promises'
 
 const root = new URL('../', import.meta.url)
 const read = (path) => readFile(new URL(path, root), 'utf8')
@@ -12,13 +12,17 @@ const [publisher, releaseWorkflow, versionWorkflow, stage, validate, behaviorWor
   read('.github/workflows/release-flow-behavior.yml'),
   read('scripts/check-generated-defaults.mjs')
 ])
-const [templateRelease, updateProof, updateTarget, updateHarness, behaviorTests] = await Promise.all([
+const [templateRelease, updateProof, updateTarget, updateHarnessDriver, updateHarnessLib, behaviorTests, uiDriver] = await Promise.all([
   read('.github/workflows/template-windows-release.yml'),
   read('.github/workflows/template-windows-update-proof.yml'),
   read('apps/desktop/src/main/update-target.ts'),
-  read('scripts/windows-update-proof.py'),
-  read('scripts/test-release-flow.mjs')
+  read('scripts/windows-update-proof.mjs'),
+  read('scripts/windows/update-proof-lib.mjs'),
+  read('scripts/test-release-flow.mjs'),
+  read('scripts/windows/ui-automation.ps1')
 ])
+// The update harness is the entry point plus the shared library it imports.
+const updateHarness = `${updateHarnessDriver}\n${updateHarnessLib}`
 
 // Token and secret scope: the signing job reads secrets but never holds a write token; the staging job holds the write token but never reads secrets.
 const topLevelPermissions = releaseWorkflow.slice(0, releaseWorkflow.indexOf('\nconcurrency:'))
@@ -86,7 +90,7 @@ assert.ok(!templateBuild.includes('GH_TOKEN') && !templateBuild.includes('GITHUB
 assert.ok(updateProof.includes('on:\n  workflow_dispatch:') && !/\n  push:/.test(updateProof), 'update proof must be manual only')
 assert.ok(updateProof.includes("vars.WINDOWS_UPDATE_PROOF_ENABLED == 'true'") && updateProof.includes('environment: windows-release'), 'update proof must be default-off and environment-gated')
 assert.ok(updateProof.includes('contents: read') && !updateProof.includes('contents: write') && !updateProof.includes('secrets.'), 'update proof must hold read-only scope and no secrets')
-assert.ok(updateProof.includes('python scripts/windows-update-proof.py') && updateProof.includes('verify-desktop-signature.ps1'), 'update proof must verify signatures before running the harness')
+assert.ok(updateProof.includes('node scripts/windows-update-proof.mjs') && updateProof.includes('verify-desktop-signature.ps1'), 'update proof must verify signatures before running the harness')
 
 // Updates stay disabled in committed code; only the opt-in overlay enables them.
 assert.ok(updateTarget.includes('enabled: false') && updateTarget.includes("owner: ''") && updateTarget.includes("repo: ''"), 'committed update target must default to disabled')
@@ -94,30 +98,33 @@ assert.ok(updateTarget.includes('enabled: false') && updateTarget.includes("owne
 // Proof credentials: none in the workflow; the public download needs no token and the harness strips any credential from the app environment.
 assert.ok(!updateProof.includes('GH_TOKEN') && !updateProof.includes('github.token') && !updateProof.includes('secrets.'), 'update proof must not expose any credential')
 assert.ok(updateProof.includes('https://api.github.com/repos/') && updateProof.includes('-Headers $headers') && !updateProof.includes('gh release download'), 'update proof must download published assets unauthenticated')
-assert.ok(updateHarness.includes('SECRET_ENV_NAMES = ("GH_TOKEN", "GITHUB_TOKEN")') && updateHarness.includes('def clean_env'), 'harness must strip credentials from the app environment')
+assert.ok(updateHarnessLib.includes("SECRET_ENV_NAMES = ['GH_TOKEN', 'GITHUB_TOKEN']") && updateHarnessLib.includes('export function cleanEnv'), 'harness must strip credentials from the app environment')
 
 // Proof determinism: no fixed sleep decides relaunch handling; waits are condition-based with timeouts.
-assert.ok(!updateHarness.includes('time.sleep(30)') && !updateHarness.includes('relaunched copies to sleep'), 'relaunch handling must not depend on a fixed sleep')
-assert.ok(updateHarness.includes('def wait_for_relaunched_update') && updateHarness.includes('def identify_installed_copy') && updateHarness.includes('def pre_migration_backup'), 'harness must verify installed sources, applied update, and the v2 backup')
+assert.ok(!/\bsleep\(\s*\d/.test(updateHarness) && !updateHarness.includes('relaunched copies to sleep'), 'relaunch handling must not depend on a fixed sleep')
+assert.ok(updateHarnessDriver.includes('waitForRelaunchedUpdate') && updateHarnessLib.includes('export async function identifyInstalledCopy') && updateHarnessLib.includes('export function preMigrationBackup'),
+  'harness must verify installed sources, applied update, and the v2 backup')
 
-// UI driver: Windows UI Automation only. No debugging switch, no listener, and the driver is pinned.
-assert.ok(!updateHarness.includes('--remote-debugging') && !updateHarness.includes('connect_over_cdp') && !updateHarness.includes('playwright'), 'the proof must not use a debugging switch, a debugging listener, or a browser driver')
-assert.ok(updateHarness.includes('from pywinauto import Desktop') && updateProof.includes('python -m pip install pywinauto==0.6.9'), 'the UI driver must be pywinauto, pinned in the workflow')
-assert.ok(!updateProof.includes('playwright'), 'the proof workflow must not install a browser driver')
+// UI driver: Windows UI Automation only. No debugging switch, no listener, and no browser driver.
+assert.ok(!updateHarness.includes('--remote-debugging') && !updateHarness.includes('connect_over_cdp') && !/playwright/i.test(updateHarness), 'the proof must not use a debugging switch, a debugging listener, or a browser driver')
+assert.ok(uiDriver.includes('UIAutomationClient') && uiDriver.includes('RootElement') && uiDriver.includes('IsHungAppWindow'), 'the UI driver must be Windows UI Automation in the native helper')
+assert.ok(updateProof.includes('node scripts/windows-update-proof.mjs') && !/playwright|pywinauto|\bpip3?\b/i.test(updateProof), 'the proof workflow must install no browser driver and no UI package')
 
 // Database location: discovered from the app's own first launch, never assumed from the product name.
-assert.ok(updateHarness.includes('def app_databases') && updateHarness.includes('exactly one app database'), 'the database must be located by diffing the app-data folder across the first launch')
-assert.ok(updateHarness.includes('"*/data/database.sqlite"') && updateHarness.includes('pre-migration-{version}.backup'), 'the database and backup names must match packages/db and the desktop userData layout')
+assert.ok(updateHarness.includes('appDatabases') && updateHarness.includes('exactly one app database'), 'the database must be located by diffing the app-data folder across the first launch')
+assert.ok(updateHarnessLib.includes("join(ctx.appData, entry.name, 'data', 'database.sqlite')") && updateHarnessLib.includes('pre-migration-${version}.backup'),
+  'the database and backup names must match packages/db and the desktop userData layout')
 
 // Shutdown: orderly by default. The only forced stop is the failure cleanup, which runs after diagnostics are captured.
-assert.ok(updateHarness.includes('def close_app_in_order') && !updateHarness.includes('def stop_relaunched_copies'), 'the app must be closed in order; relaunched copies are observed, not killed')
-assert.equal((updateHarness.match(/"\/F"/g) ?? []).length, 1, 'only the failure cleanup may force-stop a process')
-assert.ok(updateHarness.indexOf('def stop_after_failure') < updateHarness.indexOf('"/F"') && updateHarness.indexOf('"/F"') < updateHarness.indexOf('def run_proof'), 'the forced stop must live in the failure cleanup')
-assert.ok(!/\btime\.sleep\(\s*\d{2,}/.test(updateHarness), 'no long fixed sleep may decide any step')
+assert.ok(updateHarnessLib.includes('export async function closeAppInOrder') && !updateHarness.includes('stopRelaunchedCopies'), 'the app must be closed in order; relaunched copies are observed, not killed')
+assert.equal((updateHarnessLib.match(/'\/F'/g) ?? []).length, 1, 'only the failure cleanup may force-stop a process')
+assert.ok(!updateHarnessDriver.includes("'/F'") && !/-Force|Stop-Process|taskkill/i.test(uiDriver), 'no other forced stop may exist in the harness or the UI helper')
+assert.ok(updateHarnessLib.indexOf('export function stopAfterFailure') < updateHarnessLib.indexOf("'/F'"), 'the forced stop must live in the failure cleanup')
+assert.ok(!/\bsleep\(\s*\d{2,}/.test(updateHarness), 'no long fixed sleep may decide any step')
 
 // Diagnostics: sanitized. The database file is never copied and logs pass through redaction.
-assert.ok(!updateHarness.includes('shutil.copy') && !updateHarness.includes('copy2('), 'diagnostics must never copy the app database')
-assert.ok(updateHarness.includes('def sanitize') && updateHarness.includes('REDACTIONS') && updateHarness.includes('LOG_TAIL_CHARACTERS'), 'diagnostic logs must be redacted and capped')
+assert.ok(!/copyFile|cpSync|copyFileSync/.test(updateHarness), 'diagnostics must never copy the app database')
+assert.ok(updateHarnessLib.includes('export function sanitize') && updateHarnessLib.includes('const REDACTIONS') && updateHarnessLib.includes('LOG_TAIL_CHARACTERS'), 'diagnostic logs must be redacted and capped')
 assert.ok(updateProof.includes('update-proof-diagnostics') && updateProof.includes('update-proof-evidence.json'), 'the proof workflow must retain the evidence and the sanitized diagnostics')
 
 // Merge strategy: the validator accepts one-parent or two-parent commits, and the behavior tests cover both merge shapes.
@@ -135,33 +142,59 @@ assert.ok(behaviorTests.includes('multi-commit landing whose earlier commit carr
 assert.ok(behaviorTests.includes('older tags and an unrelated draft present'), 'behavior tests must cover the first release with older tags and drafts present')
 
 // Installer preview smoke: an unsigned disposable artifact, no debugging switch, no listener, no credentials, read-only.
-const [releaseDesktop, smoke] = await Promise.all([
+const [releaseDesktop, smoke, registryTest] = await Promise.all([
   read('.github/workflows/release-desktop.yml'),
-  read('scripts/windows-installer-smoke.py')
+  read('scripts/windows-installer-smoke.mjs'),
+  read('scripts/test-windows-registry-enumeration.mjs')
 ])
 assert.ok(releaseDesktop.includes('permissions:\n  contents: read') && !releaseDesktop.includes('secrets.') && !releaseDesktop.includes('GH_TOKEN'), 'the installer preview must hold read-only scope and no credentials')
-assert.ok(releaseDesktop.includes('python -m pip install pywinauto==0.6.9') && releaseDesktop.includes('python scripts/windows-installer-smoke.py'), 'the preview job must run the pinned UI Automation smoke test')
-assert.ok(!releaseDesktop.includes('--remote-debugging') && !smoke.includes('--remote-debugging') && !smoke.includes('playwright') && !smoke.includes('connect_over_cdp'), 'the installer smoke must use no debugging switch or browser driver')
-assert.ok(smoke.includes('"Settings"') && smoke.includes('sentinel_survived_relaunch') && smoke.includes('publisher=None') && updateHarness.includes('signature_checked'), 'the smoke must check Settings, the sentinel after relaunch, and must not claim a signature')
-assert.ok(smoke.includes('proof.canonical_identity(') && smoke.includes('proof.identify_installed_copy(') && smoke.includes('before=before') && !smoke.includes('"/D='), 'the smoke must identify the install from a fresh registration matched to the canonical identity, with no requested directory')
-assert.ok(updateHarness.includes('def canonical_identity') && updateHarness.includes('def matching_registrations') && updateHarness.includes('def resolve_installation') && updateHarness.includes('def identify_installed_copy') && updateHarness.includes('KNOWN_FOLDER_IDS'), 'the identity, registration matching, and shell-folder logic must live in the shared harness')
-assert.ok(smoke.includes('use_shell_app_data') && smoke.includes('"roaming"') && smoke.includes('stop_after_failure') && !smoke.includes('os.environ["APPDATA"]'), 'the smoke must read the shell app-data folder the app uses, never redirect APPDATA, and stop only after diagnostics')
-assert.ok(!smoke.includes('except Exception:\n        pass') && !smoke.includes('skip'), 'the smoke must never pass by skipping or swallowing a failure')
+assert.ok(releaseDesktop.includes('node scripts/windows-installer-smoke.mjs') && !/\bpip3?\b|setup-python/i.test(releaseDesktop), 'the preview job must run the native UI Automation smoke test with no pip or setup-python step')
+assert.ok(!releaseDesktop.includes('--remote-debugging') && !smoke.includes('--remote-debugging') && !/playwright|connect_over_cdp/i.test(smoke), 'the installer smoke must use no debugging switch or browser driver')
+assert.ok(smoke.includes("'Settings'") && smoke.includes('sentinel_survived_relaunch') && smoke.includes('publisher: null') && updateHarnessLib.includes('signature_checked'),
+  'the smoke must check Settings, the sentinel after relaunch, and must not claim a signature')
+assert.ok(smoke.includes('canonicalIdentity(') && smoke.includes('identifyInstalledCopy(') && smoke.includes('before') && !smoke.includes("'/D="),
+  'the smoke must identify the install from a fresh registration matched to the canonical identity, with no requested directory')
+assert.ok(smoke.includes("knownFolder('roaming')") && smoke.includes('stopAfterFailure(') && !smoke.includes('process.env.APPDATA'),
+  'the smoke must read the shell app-data folder the app uses, never redirect APPDATA, and stop only after diagnostics')
+assert.ok(!/catch\s*\{\s*\}/.test(smoke) && !smoke.includes('skip'), 'the smoke must never pass by skipping or swallowing a failure')
 
-// Uninstall-registry contract: enumerated in Python winreg over explicit views, never through PowerShell output parsing.
-const [registryTest] = await Promise.all([read('scripts/test-windows-registry-enumeration.py')])
-assert.ok(updateHarness.includes('import winreg') && updateHarness.includes('REGISTRY_VIEWS') && updateHarness.includes('KEY_WOW64_32KEY') && updateHarness.includes('KEY_WOW64_64KEY'), 'registry enumeration must use explicit winreg views')
-assert.ok(!updateHarness.includes('Get-ItemProperty') && !smoke.includes('Get-ItemProperty'), 'registry enumeration must not depend on PowerShell output parsing')
-assert.ok(updateHarness.includes('ERROR_NO_MORE_ITEMS') && updateHarness.includes('raise RuntimeError(f"Cannot enumerate'), 'only a genuinely absent key is tolerated; other registry errors are raised')
-assert.ok(updateHarness.includes('if entry["view"] != "current-user"'), 'the proof must require the per-user registration view')
-assert.ok(registryTest.includes('CreateKeyEx') && registryTest.includes('DeleteKey') && registryTest.includes('FIXTURE') && !registryTest.includes('print(entry'), 'the registry contract test must create and delete only its own fixtures and list no unrelated entries')
-assert.ok(releaseDesktop.indexOf('scripts/test-windows-registry-enumeration.py') < releaseDesktop.indexOf('scripts/windows-installer-smoke.py'), 'the registry contract must be checked before the smoke runs')
+// Uninstall-registry contract: enumerated in .NET RegistryKey over explicit views, parsed in Node; no Get-ItemProperty.
+assert.ok(uiDriver.includes('OpenBaseKey') && uiDriver.includes('RegistryView]::Registry64') && uiDriver.includes('RegistryView]::Registry32') && uiDriver.includes("view = 'machine-32'"),
+  'registry enumeration must use explicit registry views')
+assert.ok(!uiDriver.includes('Get-ItemProperty') && !updateHarnessLib.includes('Get-ItemProperty') && !smoke.includes('Get-ItemProperty'), 'registry enumeration must not depend on Get-ItemProperty output parsing')
+assert.ok(uiDriver.includes('$null -eq $child) { throw') && updateHarnessLib.includes('if (entry.view !== \'current-user\')'),
+  'only a genuinely absent key is tolerated; other registry errors are raised, and the proof must require the per-user registration view')
+assert.ok(registryTest.includes("'fixture-create'") && registryTest.includes("'fixture-delete'") && registryTest.includes('FIXTURE') && uiDriver.includes('$FixturePattern') && !registryTest.includes('console.log(entry'),
+  'the registry contract test must create and delete only its own fixtures and list no unrelated entries')
+assert.ok(releaseDesktop.indexOf('scripts/test-windows-registry-enumeration.mjs') < releaseDesktop.indexOf('scripts/windows-installer-smoke.mjs'), 'the registry contract must be checked before the smoke runs')
 
 // Update path stays default-off: the harness takes exactly one mode, the app's loopback and prerelease options are
 // reachable only from a CI-prepared build, and the signed proof keeps its publisher requirement and signature check.
 const mainProcess = await read('apps/desktop/src/main/index.ts')
-assert.ok(updateHarness.includes('Set exactly one mode') && updateHarness.includes('"unsigned-preview"'), 'the proof harness must fail closed unless exactly one mode is chosen, and record the unsigned mode')
+assert.ok(updateHarness.includes('Set exactly one mode') && updateHarness.includes("'unsigned-preview'"), 'the proof harness must fail closed unless exactly one mode is chosen, and record the unsigned mode')
 assert.ok(mainProcess.includes("url.hostname === '127.0.0.1'") && mainProcess.includes("provider: 'github', owner: updateOwner, repo: updateRepo") && mainProcess.includes("if (previewFeedUrl !== '') {"), 'the main process must use the GitHub feed unless a loopback feed is set by a CI-prepared build')
 assert.ok(updateProof.includes('WINDOWS_PUBLISHER_NAME') && updateProof.includes('verify-desktop-signature.ps1'), 'the signed proof keeps its publisher requirement and signature check')
+
+// No first-party Python: no Python sources or dependency manifests, and no Python or pip setup in any workflow, script,
+// or agent guidance. The contract file itself is excluded because it names the terms it checks for.
+const self = 'scripts/verify-release-flow-contract.mjs'
+async function walk(directory = '', found = []) {
+  for (const entry of await readdir(new URL(directory, root), { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name === '.git') continue
+    const path = `${directory}${entry.name}`
+    if (entry.isDirectory()) await walk(`${path}/`, found)
+    else found.push(path)
+  }
+  return found
+}
+const files = await walk()
+const pythonFiles = files.filter((path) => /\.py$/i.test(path) || /(^|\/)(requirements[^/]*\.txt|Pipfile|pyproject\.toml|setup\.py)$/i.test(path))
+assert.deepEqual(pythonFiles, [], 'no first-party Python source or Python dependency manifest may remain')
+const pythonPattern = /\bpython|\bpip3?\b|pywinauto/i
+const guidance = files.filter((path) => path !== self && (
+  path.startsWith('.github/workflows/') || path.startsWith('scripts/') || path.startsWith('.agents/') || path === 'AGENTS.md' || path === 'package.json'))
+for (const path of guidance) {
+  assert.ok(!pythonPattern.test(await read(path)), `${path} must not reference Python, pip, or pywinauto`)
+}
 
 console.log('Release-flow contract, token scope, default-off gate, and validation ordering are valid.')

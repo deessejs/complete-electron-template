@@ -1,0 +1,86 @@
+name: Template Windows update loopback proof (manual)
+
+# Manual, non-public proof of the built-in Windows updater. CI builds two unsigned preview installers (0.1.0 installed,
+# 0.1.1 offered) whose updater reads a loopback feed on 127.0.0.1 that only this job serves. Nothing is published,
+# tagged, signed, or released, and no secret or environment is used. The same GUI update proof as the published-release
+# workflow runs against it: a real click on Download and on Restart to update, the post-update version, the relaunch,
+# and the SQLite row that must survive.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: template-windows-update-loopback-proof
+  cancel-in-progress: false
+
+jobs:
+  prove-update-loopback:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.16
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the v0.1.0 and v0.1.1 unsigned preview installers with the loopback feed
+        shell: pwsh
+        env:
+          FEED_URL: http://127.0.0.1:49152/
+          OUT_DIR: ${{ runner.temp }}/loopback
+        run: node scripts/prepare-loopback-update-builds.mjs
+      - name: Run the update proof against the loopback feed
+        shell: pwsh
+        env:
+          V1_TAG: v0.1.0
+          V2_TAG: v0.1.1
+          EXPECTED_V2_TEXT: Installed version 0.1.1
+          UNSIGNED_PREVIEW: '1'
+          UPDATE_FEED: loopback
+          FEED_URL: http://127.0.0.1:49152/
+          EVIDENCE_PATH: ${{ runner.temp }}/update-proof-evidence.json
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'loopback'
+          $v1 = Get-ChildItem -LiteralPath (Join-Path $out 'v1') -Filter *.exe | Select-Object -First 1
+          $v2 = Get-ChildItem -LiteralPath (Join-Path $out 'v2') -Filter *.exe | Select-Object -First 1
+          if (-not $v1 -or -not $v2) { throw 'The v1 and v2 installers were not both built.' }
+          $env:V1_INSTALLER = $v1.FullName
+          $env:V2_INSTALLER = $v2.FullName
+          $requests = Join-Path $env:RUNNER_TEMP 'loopback-feed-requests.log'
+          $feed = Start-Process -FilePath node -ArgumentList @(
+            'scripts/serve-loopback-feed.mjs', '--dir', (Join-Path $out 'v2'), '--port', '49152', '--log', $requests
+          ) -PassThru -NoNewWindow
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 30 -and -not $ready; $i++) {
+              try {
+                $client = [System.Net.Sockets.TcpClient]::new('127.0.0.1', 49152)
+                $client.Dispose()
+                $ready = $true
+              } catch {
+                Start-Sleep -Seconds 1
+              }
+            }
+            if (-not $ready) { throw 'The loopback feed did not start.' }
+            node scripts/windows-update-proof.mjs
+            if ($LASTEXITCODE -ne 0) { throw "The update proof failed with exit code $LASTEXITCODE." }
+          } finally {
+            if (-not $feed.HasExited) { Stop-Process -Id $feed.Id -Force }
+          }
+      - name: Retain the loopback proof evidence, feed requests and sanitized diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-update-loopback-proof-evidence
+          path: |
+            ${{ runner.temp }}/update-proof-evidence.json
+            ${{ runner.temp }}/loopback-feed-requests.log
+            ${{ runner.temp }}/update-proof-diagnostics/**
+          if-no-files-found: warn
+          retention-days: 14
