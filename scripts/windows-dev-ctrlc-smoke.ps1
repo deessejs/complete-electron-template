@@ -8,12 +8,22 @@ using System.Runtime.InteropServices;
 public static class ConsoleControl {
   [DllImport("Kernel32.dll", SetLastError = true)]
   public static extern bool GenerateConsoleCtrlEvent(uint ctrlEvent, uint processGroupId);
+
+  public static void IgnoreCancelKeyPress(object sender, ConsoleCancelEventArgs args) {
+    args.Cancel = true;
+  }
+
+  public static void InstallCancelHandler() {
+    Console.CancelKeyPress += IgnoreCancelKeyPress;
+  }
+
+  public static void RemoveCancelHandler() {
+    Console.CancelKeyPress -= IgnoreCancelKeyPress;
+  }
 }
 '@
 
-$script:cancelInterrupt = $true
-$cancelHandler = [ConsoleCancelEventHandler]{ param($sender, $eventArgs) $eventArgs.Cancel = $true }
-[Console]::add_CancelKeyPress($cancelHandler)
+[ConsoleControl]::InstallCancelHandler()
 
 function Get-PortOwner([int]$Port) {
   $connection = Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -103,5 +113,5 @@ try {
   Write-Output 'Windows Ctrl+C dev shutdown proof passed: two direct launches started, interrupted, and released the Vite port.'
 }
 finally {
-  [Console]::remove_CancelKeyPress($cancelHandler)
+  [ConsoleControl]::RemoveCancelHandler()
 }
