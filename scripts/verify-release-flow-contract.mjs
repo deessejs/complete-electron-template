@@ -3,13 +3,13 @@ import { readFile, readdir } from 'node:fs/promises'
 
 const root = new URL('../', import.meta.url)
 const read = (path) => readFile(new URL(path, root), 'utf8')
-const [publisher, releaseWorkflow, versionWorkflow, stage, validate, behaviorWorkflow, defaults] = await Promise.all([
+const [publisher, releaseWorkflow, versionWorkflow, stage, validate, ciWorkflow, defaults] = await Promise.all([
   read('scripts/publish-desktop.mjs'),
   read('.github/workflows/publish-desktop.yml'),
   read('.github/workflows/version-desktop.yml'),
   read('scripts/stage-desktop-release.mjs'),
   read('scripts/validate-release-commit.mjs'),
-  read('.github/workflows/release-flow-behavior.yml'),
+  read('.github/workflows/ci.yml'),
   read('scripts/check-generated-defaults.mjs')
 ])
 const [templateRelease, updateProof, updateTarget, updateHarnessDriver, updateHarnessLib, behaviorTests, uiDriver] = await Promise.all([
@@ -67,8 +67,8 @@ assert.ok(validate.includes('readReleaseConfig') && validate.includes('Only a Ch
 assert.ok(!versionWorkflow.slice(0, versionWorkflow.indexOf('\nconcurrency:')).includes('write'), 'version workflow top level must be read-only')
 assert.ok(!versionWorkflow.includes('publish:') && versionWorkflow.includes('statuses: write'), 'Changesets may version packages but must not publish')
 
-// Behavior coverage runs as its own single-purpose workflow.
-assert.ok(behaviorWorkflow.includes('node scripts/test-release-flow.mjs') && !behaviorWorkflow.includes('secrets.'), 'behavior tests must run without secrets')
+// Behavior coverage runs in the global lint job without secrets.
+assert.ok(ciWorkflow.includes('node scripts/test-release-flow.mjs') && !ciWorkflow.includes('secrets.'), 'behavior tests must run without secrets')
 
 assert.ok(defaults.includes('const updatesEnabled = false') || defaults.includes('unconfigured'), 'generated-project defaults must remain disabled')
 
