@@ -1,0 +1,30 @@
+name: Windows dev Ctrl+C shutdown
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  dev-ctrlc-shutdown:
+    name: dev Ctrl+C shutdown
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.13
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Interrupt the direct dev command and verify cleanup and relaunch
+        shell: pwsh
+        run: ./scripts/windows-dev-ctrlc-smoke.ps1
