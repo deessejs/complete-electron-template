@@ -62,14 +62,27 @@ function Invoke-DevLaunch([int]$Attempt) {
       Start-Sleep -Milliseconds 500
     }
     if (-not $portOwner) { throw "Vite did not listen on 127.0.0.1:$port. Log: $logPath" }
-    $ownedBeforeInterrupt = Get-DescendantProcessIds $process.Id
+    $electron = $null
+    $ownedBeforeInterrupt = $null
+    $electronDeadline = (Get-Date).AddSeconds(30)
+    do {
+      $ownedBeforeInterrupt = Get-DescendantProcessIds $process.Id
+      $processes = Get-CimInstance Win32_Process | Where-Object {
+        $ownedBeforeInterrupt.Contains([int]$_.ProcessId)
+      }
+      $electron = $processes | Where-Object { $_.Name -ieq 'electron.exe' } | Select-Object -First 1
+      if ($electron) { break }
+      $process.Refresh()
+      if ($process.HasExited) { throw "Dev launcher exited before Electron started with code $($process.ExitCode). Log: $logPath" }
+      Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $electronDeadline)
+    if (-not $electron) {
+      $details = ($processes | ForEach-Object { "$($_.ProcessId) $($_.Name) $($_.CommandLine)" }) -join [Environment]::NewLine
+      throw "Electron was not found in the direct dev launcher's process tree. Processes: $details. Log: $logPath"
+    }
     if (-not $ownedBeforeInterrupt.Contains($portOwner)) {
       throw "Port $port is owned by PID $portOwner, outside the direct dev launcher's process tree."
     }
-    $electron = Get-CimInstance Win32_Process | Where-Object {
-      $ownedBeforeInterrupt.Contains([int]$_.ProcessId) -and $_.Name -ieq 'electron.exe'
-    } | Select-Object -First 1
-    if (-not $electron) { throw "The Electron process was not found in the direct dev launcher's process tree. Log: $logPath" }
 
     # CTRL_C_EVENT (0) is the Win32 console interrupt used by Ctrl+C. It is not a forced kill.
     if (-not [ConsoleControl]::GenerateConsoleCtrlEvent(0, 0)) {
